@@ -1,3 +1,60 @@
+//! Host-side SQLite hybrid retrieval library.
+//!
+//! This crate provides a small typed Rust API for:
+//!
+//! - document insertion via [`IndexedDocument`]
+//! - vector-only retrieval via [`HybridSqlite::search`]
+//! - keyword + vector hybrid retrieval via [`HybridSqlite::hybrid_query`]
+//! - destructive legacy schema replacement via [`HybridSqlite::migrate`]
+//!
+//! It is intended for host-side Rust applications. It is not an ICP canister,
+//! does not include Candid interfaces, and does not provide canister lifecycle
+//! hooks or deployment wiring.
+//!
+//! # Minimal Flow
+//!
+//! ```rust
+//! use ic_hybrid_sqlite::{HybridQueryRequest, HybridSqlite, IndexedDocument};
+//!
+//! let mut engine = HybridSqlite::open_in_memory()?;
+//! engine.migrate()?;
+//!
+//! engine.insert_document(&IndexedDocument {
+//!     title: "middleware auth".to_string(),
+//!     snippet: "keyword and vector match".to_string(),
+//!     citation: "https://example.com/routing".to_string(),
+//!     content: "keyword and vector match".to_string(),
+//!     version: Some("15".to_string()),
+//!     section: Some("routing".to_string()),
+//!     tags: vec!["auth".to_string()],
+//!     embedding: vec![0.9, 0.1],
+//! })?;
+//!
+//! let results = engine.hybrid_query(&HybridQueryRequest {
+//!     query_text: "middleware".to_string(),
+//!     query_embedding: vec![0.9, 0.1],
+//!     version: Some("15".to_string()),
+//!     top_k: 5,
+//!     candidate_limit: None,
+//!     keyword_weight: None,
+//!     vector_weight: None,
+//!     filters: None,
+//! })?;
+//!
+//! assert_eq!(results[0].title, "middleware auth");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Migration Policy
+//!
+//! - current schema is the only supported on-disk layout
+//! - legacy `payload_json`-style schemas are treated as disposable and are
+//!   recreated from scratch by `migrate()`
+//! - re-running `migrate()` on the current schema preserves stored documents and
+//!   rebuilds derived search structures only when needed
+//!
+//! Internal SQLite table details and row encodings are implementation details,
+//! not stable public API.
 // Where: src/lib.rs
 // What: Public entrypoints for the standalone SQLite hybrid retrieval library.
 // Why: Keep the reusable search engine separate from IC canister wiring.
