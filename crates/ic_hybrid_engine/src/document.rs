@@ -6,9 +6,8 @@ use std::collections::HashMap;
 use rusqlite::{Connection, params, params_from_iter, types::Value};
 
 use crate::tag_index::normalized_tags;
-use crate::types::{
-    HybridQueryFilters, HybridSqliteError, IndexedDocument, Result, VectorSearchResult,
-};
+use crate::types::{HybridSqliteError, Result};
+use ic_hybrid_types::{HybridQueryFilters, IndexedDocument, VectorSearchResult};
 
 // This separator is an internal storage detail for the row-level tag copy.
 // Public callers should only rely on typed tags in search results.
@@ -65,6 +64,18 @@ pub(crate) fn insert_indexed_document(conn: &Connection, document: &IndexedDocum
             normalized_tags.join(" ")
         ],
     )?;
+    Ok(())
+}
+
+pub(crate) fn insert_indexed_documents(
+    conn: &mut Connection,
+    documents: &[IndexedDocument],
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    for document in documents {
+        insert_indexed_document(&tx, document)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

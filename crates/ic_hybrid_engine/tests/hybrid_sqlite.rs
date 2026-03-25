@@ -1,4 +1,4 @@
-use ic_hybrid_sqlite::{HybridQueryFilters, HybridQueryRequest, HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridQueryFilters, HybridQueryRequest, HybridSqlite, IndexedDocument};
 
 fn engine() -> HybridSqlite {
     let mut engine = HybridSqlite::open_in_memory().expect("db should open");
@@ -81,7 +81,13 @@ fn search_respects_top_k_and_normalizes_candidate_limit() {
 fn search_keeps_ranked_candidate_order_after_document_load() {
     let engine = engine();
     engine
-        .insert_document(&doc("first inserted", "lower score", "intro", &["auth"], &[0.6, 0.4]))
+        .insert_document(&doc(
+            "first inserted",
+            "lower score",
+            "intro",
+            &["auth"],
+            &[0.6, 0.4],
+        ))
         .unwrap();
     engine
         .insert_document(&doc(
@@ -377,7 +383,11 @@ fn keyword_hit_still_keeps_semantic_only_candidate() {
         .unwrap();
 
     assert_eq!(results.len(), 2);
-    assert!(results.iter().any(|result| result.title == "middleware exact"));
+    assert!(
+        results
+            .iter()
+            .any(|result| result.title == "middleware exact")
+    );
     let semantic_only = results
         .iter()
         .find(|result| result.title == "session guard")

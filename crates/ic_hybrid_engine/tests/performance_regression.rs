@@ -4,7 +4,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use ic_hybrid_sqlite::{HybridQueryFilters, HybridQueryRequest, HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridQueryFilters, HybridQueryRequest, HybridSqlite, IndexedDocument};
 use serde::Serialize;
 
 const TOP_K: u32 = 10;

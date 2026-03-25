@@ -1,20 +1,19 @@
-//! Host-side SQLite hybrid retrieval library.
+//! SQLite hybrid retrieval engine used by the IC runtime layer.
 //!
-//! This crate provides a small typed Rust API for:
+//! This crate contains the reusable engine logic for:
 //!
 //! - document insertion via [`IndexedDocument`]
 //! - vector-only retrieval via [`HybridSqlite::search`]
 //! - keyword + vector hybrid retrieval via [`HybridSqlite::hybrid_query`]
 //! - destructive legacy schema replacement via [`HybridSqlite::migrate`]
 //!
-//! It is intended for host-side Rust applications. It is not an ICP canister,
-//! does not include Candid interfaces, and does not provide canister lifecycle
-//! hooks or deployment wiring.
+//! It intentionally excludes IC canister lifecycle, Candid service plumbing,
+//! and runtime-specific database handling.
 //!
 //! # Minimal Flow
 //!
 //! ```rust
-//! use ic_hybrid_sqlite::{HybridQueryRequest, HybridSqlite, IndexedDocument};
+//! use ic_hybrid_engine::{HybridQueryRequest, HybridSqlite, IndexedDocument};
 //!
 //! let mut engine = HybridSqlite::open_in_memory()?;
 //! engine.migrate()?;
@@ -56,8 +55,8 @@
 //! Internal SQLite table details and row encodings are implementation details,
 //! not stable public API.
 // Where: src/lib.rs
-// What: Public entrypoints for the standalone SQLite hybrid retrieval library.
-// Why: Keep the reusable search engine separate from IC canister wiring.
+// What: Public entrypoints for the reusable SQLite hybrid retrieval engine.
+// Why: Keep ranking and storage logic separate from IC canister runtime wiring.
 mod document;
 mod query;
 mod schema;
@@ -65,9 +64,9 @@ mod tag_index;
 mod types;
 mod vector_search;
 
-pub use crate::types::{
-    HybridQueryFilters, HybridQueryRequest, HybridSearchResult, HybridSqliteError, IndexedDocument,
-    Result, VectorSearchResult,
+pub use crate::types::{HybridSqliteError, Result};
+pub use ic_hybrid_types::{
+    HybridQueryFilters, HybridQueryRequest, HybridSearchResult, IndexedDocument, VectorSearchResult,
 };
 
 use std::path::Path;
@@ -99,6 +98,10 @@ impl HybridSqlite {
 
     pub fn insert_document(&self, document: &IndexedDocument) -> Result<()> {
         document::insert_indexed_document(&self.conn, document)
+    }
+
+    pub fn insert_documents(&mut self, documents: &[IndexedDocument]) -> Result<()> {
+        document::insert_indexed_documents(&mut self.conn, documents)
     }
 
     pub fn search(

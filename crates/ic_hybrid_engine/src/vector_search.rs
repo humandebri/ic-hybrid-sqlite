@@ -5,8 +5,9 @@ use rusqlite::Connection;
 
 use crate::{
     document::{load_documents_by_ids, map_vector_search_result},
-    types::{Result, VectorSearchResult},
+    types::Result,
 };
+use ic_hybrid_types::VectorSearchResult;
 
 #[derive(Clone, Copy)]
 struct VectorCandidate {

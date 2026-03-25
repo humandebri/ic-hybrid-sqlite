@@ -1,4 +1,4 @@
-use ic_hybrid_sqlite::{HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridQueryRequest, HybridSqlite, IndexedDocument};
 use tempfile::NamedTempFile;
 
 fn doc(title: &str, embedding: &[f32]) -> IndexedDocument {
@@ -209,7 +209,9 @@ fn migrate_recreates_legacy_schema_destructively() {
     assert!(!columns.iter().any(|column| column == "payload_json"));
 
     let count = conn
-        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get::<_, i64>(0))
+        .query_row("SELECT COUNT(*) FROM documents", [], |row| {
+            row.get::<_, i64>(0)
+        })
         .expect("count should load");
     assert_eq!(count, 0);
 }
@@ -235,7 +237,7 @@ fn rerun_migrate_preserves_current_documents_and_searchability() {
         .expect("rerunning migrate should preserve current schema");
 
     let results = engine
-        .hybrid_query(&ic_hybrid_sqlite::HybridQueryRequest {
+        .hybrid_query(&HybridQueryRequest {
             query_text: "searchable".to_string(),
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),

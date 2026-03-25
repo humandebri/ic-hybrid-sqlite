@@ -8,8 +8,9 @@ use rusqlite::{Connection, params_from_iter, types::Value};
 use crate::{
     document::{DocumentRow, load_documents_by_ids},
     tag_index::{append_tag_filter, matching_document_ids, normalized_tags},
-    types::{HybridQueryFilters, HybridQueryRequest, HybridSearchResult, Result},
+    types::Result,
 };
+use ic_hybrid_types::{HybridQueryFilters, HybridQueryRequest, HybridSearchResult};
 
 const KEYWORD_OVERFLOW: usize = 8;
 const VECTOR_OVERFLOW: usize = 8;

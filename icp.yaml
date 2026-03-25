@@ -1,0 +1,10 @@
+canisters:
+  - name: hybrid-sqlite
+    init_args: "(vec {})"
+    build:
+      steps:
+        - type: script
+          commands:
+            - cargo build -p ic-hybrid-sqlite --target wasm32-wasip1 --release
+            - wasi2ic target/wasm32-wasip1/release/ic_hybrid_sqlite.wasm "$ICP_WASM_OUTPUT_PATH"
+            - ic-wasm "$ICP_WASM_OUTPUT_PATH" -o "$ICP_WASM_OUTPUT_PATH" metadata candid:service -f ic_hybrid_sqlite.did -v public --keep-name-section
