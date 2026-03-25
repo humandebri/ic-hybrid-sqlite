@@ -4,11 +4,13 @@
 mod document;
 mod query;
 mod schema;
+mod tag_index;
 mod types;
+mod vector_search;
 
 pub use crate::types::{
     HybridQueryFilters, HybridQueryRequest, HybridSearchResult, HybridSqliteError, IndexedDocument,
-    Result,
+    Result, VectorSearchResult,
 };
 
 use std::path::Path;
@@ -42,8 +44,13 @@ impl HybridSqlite {
         document::insert_indexed_document(&self.conn, document)
     }
 
-    pub fn search(&self, query_embedding: &[f32]) -> Result<Vec<(f32, String)>> {
-        query::search(&self.conn, query_embedding)
+    pub fn search(
+        &self,
+        query_embedding: &[f32],
+        top_k: u32,
+        candidate_limit: Option<u32>,
+    ) -> Result<Vec<VectorSearchResult>> {
+        vector_search::search(&self.conn, query_embedding, top_k, candidate_limit)
     }
 
     pub fn hybrid_query(&self, request: &HybridQueryRequest) -> Result<Vec<HybridSearchResult>> {

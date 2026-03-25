@@ -3,10 +3,11 @@
 // Why: Keep scoring logic isolated from schema and document parsing concerns.
 use std::collections::{BTreeSet, HashMap};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params_from_iter, types::Value};
 
 use crate::{
-    document::{DocumentRow, load_documents},
+    document::{DocumentRow, load_documents_by_ids},
+    tag_index::{append_tag_filter, matching_document_ids, normalized_tags},
     types::{HybridQueryFilters, HybridQueryRequest, HybridSearchResult, Result},
 };
 
@@ -16,17 +17,6 @@ const DEFAULT_KEYWORD_WEIGHT: f32 = 0.65;
 const DEFAULT_VECTOR_WEIGHT: f32 = 0.35;
 const RECIPROCAL_RANK_K: f32 = 8.0;
 
-pub(crate) fn search(conn: &Connection, query_embedding: &[f32]) -> Result<Vec<(f32, String)>> {
-    let mut documents = load_documents(conn, None, &HybridQueryFilters::default(), None)?;
-    score_documents_by_vector(&mut documents, query_embedding);
-    documents.sort_by(|left, right| right.vector_score.total_cmp(&left.vector_score));
-    Ok(documents
-        .into_iter()
-        .filter(|doc| doc.vector_score > 0.0)
-        .map(|doc| (doc.vector_score, doc.payload_json))
-        .collect())
-}
-
 pub(crate) fn hybrid_query(
     conn: &Connection,
     request: &HybridQueryRequest,
@@ -34,9 +24,20 @@ pub(crate) fn hybrid_query(
     let version = request.version.as_deref();
     let filters = request.filters.clone().unwrap_or_default();
     let limit = candidate_limit(request);
-    let keyword_candidates = keyword_candidates(conn, &request.query_text, version, &filters, limit)?;
-    let candidate_ids = candidate_ids(conn, version, &filters, limit, &keyword_candidates)?;
-    let mut documents = load_documents(conn, version, &filters, Some(&candidate_ids))?;
+    let keyword_candidates =
+        keyword_candidates(conn, &request.query_text, version, &filters, limit)?;
+    let tag_ids = matching_tag_ids(conn, version, &filters)?;
+    let candidate_ids = candidate_ids(
+        conn,
+        version,
+        &filters,
+        limit,
+        &keyword_candidates,
+        tag_ids.as_deref(),
+    )?;
+    // Candidate generation already applies version/section/tag filters.
+    // The final load should only materialize those ranked ids in the same order.
+    let mut documents = load_documents_by_ids(conn, &candidate_ids)?;
     if documents.is_empty() {
         return Ok(Vec::new());
     }
@@ -48,7 +49,15 @@ pub(crate) fn hybrid_query(
 
     let mut ranked = documents
         .into_iter()
-        .map(|document| map_result(document, &filters, &keyword_scores, keyword_weight, vector_weight))
+        .map(|document| {
+            map_result(
+                document,
+                &filters,
+                &keyword_scores,
+                keyword_weight,
+                vector_weight,
+            )
+        })
         .collect::<Vec<_>>();
     ranked.sort_by(|left, right| right.score.total_cmp(&left.score));
     ranked.truncate(request.top_k.max(1) as usize);
@@ -96,6 +105,7 @@ fn candidate_ids(
     filters: &HybridQueryFilters,
     limit: usize,
     keyword_candidates: &[(i64, f32)],
+    tag_ids: Option<&[i64]>,
 ) -> Result<Vec<i64>> {
     let mut ids = BTreeSet::new();
     for (id, _) in keyword_candidates {
@@ -104,11 +114,7 @@ fn candidate_ids(
         }
         ids.insert(*id);
     }
-    if ids.len() >= limit {
-        return Ok(ids.into_iter().collect());
-    }
-
-    for id in fallback_candidate_ids(conn, version, filters, limit)? {
+    for id in fallback_candidate_ids(conn, version, filters, limit, tag_ids)? {
         if ids.len() >= limit {
             break;
         }
@@ -128,23 +134,28 @@ fn keyword_candidates(
     if normalized.is_empty() {
         return Ok(Vec::new());
     }
+    let normalized_tags = normalized_tags(&filters.tags);
 
-    let tag_filter = primary_tag(filters);
-    let sql = "SELECT d.id
+    let mut sql = String::from(
+        "SELECT d.id
         FROM documents_fts f
         JOIN documents d ON d.id = f.rowid
-        WHERE f.primary_text MATCH ?1
-          AND (?2 IS NULL OR d.version = ?2)
-          AND (?3 IS NULL OR d.section = ?3)
-          AND (?4 IS NULL OR d.tags_json LIKE '%' || ?4 || '%')
-        ORDER BY bm25(documents_fts, 6.0, 1.0, 3.0)
-        LIMIT ?5";
-    let mut stmt = conn.prepare(sql)?;
+        WHERE documents_fts MATCH ?",
+    );
+    let mut values = vec![Value::from(normalized)];
+    append_optional_text_filter(&mut sql, &mut values, "d.version", version);
+    append_optional_text_filter(
+        &mut sql,
+        &mut values,
+        "d.section",
+        filters.section.as_deref(),
+    );
+    append_tag_filter(&mut sql, &mut values, "d.id", &normalized_tags);
+    sql.push_str("\n        ORDER BY bm25(documents_fts, 6.0, 1.0, 3.0)\n        LIMIT ?");
+    values.push(Value::from(i64::try_from(limit).unwrap_or(i64::MAX)));
+    let mut stmt = conn.prepare(&sql)?;
     let ids = stmt
-        .query_map(
-            params![normalized, version, filters.section.as_deref(), tag_filter, limit as i64],
-            |row| row.get::<_, i64>(0),
-        )?
+        .query_map(params_from_iter(values.iter()), |row| row.get::<_, i64>(0))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(ids
         .into_iter()
@@ -158,26 +169,39 @@ fn fallback_candidate_ids(
     version: Option<&str>,
     filters: &HybridQueryFilters,
     limit: usize,
+    tag_ids: Option<&[i64]>,
 ) -> Result<Vec<i64>> {
-    let tag_filter = primary_tag(filters);
-    let sql = "SELECT id
+    if let Some(ids) = tag_ids {
+        return Ok(ids.iter().copied().take(limit).collect());
+    }
+
+    let mut sql = String::from(
+        "SELECT id
         FROM documents
-        WHERE (?1 IS NULL OR version = ?1)
-          AND (?2 IS NULL OR section = ?2)
-          AND (?3 IS NULL OR tags_json LIKE '%' || ?3 || '%')
-        ORDER BY id
-        LIMIT ?4";
-    let mut stmt = conn.prepare(sql)?;
-    stmt.query_map(
-        params![version, filters.section.as_deref(), tag_filter, limit as i64],
-        |row| row.get::<_, i64>(0),
-    )?
-    .collect::<std::result::Result<Vec<_>, _>>()
-    .map_err(Into::into)
+        WHERE 1 = 1",
+    );
+    let mut values = Vec::new();
+    append_optional_text_filter(&mut sql, &mut values, "version", version);
+    append_optional_text_filter(&mut sql, &mut values, "section", filters.section.as_deref());
+    sql.push_str("\n        ORDER BY id\n        LIMIT ?");
+    values.push(Value::from(i64::try_from(limit).unwrap_or(i64::MAX)));
+    let mut stmt = conn.prepare(&sql)?;
+    stmt.query_map(params_from_iter(values.iter()), |row| row.get::<_, i64>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
 }
 
 fn keyword_score_map(keyword_candidates: &[(i64, f32)]) -> HashMap<i64, f32> {
     keyword_candidates.iter().copied().collect()
+}
+
+fn matching_tag_ids(
+    conn: &Connection,
+    version: Option<&str>,
+    filters: &HybridQueryFilters,
+) -> Result<Option<Vec<i64>>> {
+    let normalized = normalized_tags(&filters.tags);
+    matching_document_ids(conn, version, filters.section.as_deref(), &normalized)
 }
 
 fn score_documents_by_vector(documents: &mut [DocumentRow], query_embedding: &[f32]) {
@@ -213,8 +237,11 @@ fn match_reasons(
     if filters.section.is_some() {
         reasons.push("filter:section".to_string());
     }
-    if let Some(tag) = primary_tag(filters) {
-        if tags.iter().any(|candidate| candidate.eq_ignore_ascii_case(tag)) {
+    for tag in normalized_tags(&filters.tags) {
+        if tags
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(&tag))
+        {
             reasons.push(format!("filter:tag:{tag}"));
         }
     }
@@ -239,10 +266,6 @@ fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
     }
 }
 
-fn primary_tag(filters: &HybridQueryFilters) -> Option<&str> {
-    filters.tags.first().map(String::as_str)
-}
-
 fn normalize_query_text(query_text: &str) -> String {
     query_text
         .chars()
@@ -257,4 +280,18 @@ fn normalize_query_text(query_text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn append_optional_text_filter(
+    sql: &mut String,
+    values: &mut Vec<Value>,
+    column: &str,
+    value: Option<&str>,
+) {
+    if let Some(value) = value {
+        sql.push_str("\n          AND ");
+        sql.push_str(column);
+        sql.push_str(" = ?");
+        values.push(Value::from(value.to_string()));
+    }
 }
