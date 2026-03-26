@@ -354,6 +354,44 @@ fn keyword_miss_uses_fallback_candidates() {
 }
 
 #[test]
+fn tag_filters_fill_top_k_when_other_candidate_sources_are_empty() {
+    let engine = engine();
+    engine
+        .insert_document(&doc("auth alpha", "tag only", "routing", &["auth"], &[1.0, 0.0]))
+        .unwrap();
+    engine
+        .insert_document(&doc("auth beta", "tag only", "routing", &["auth"], &[0.5, 0.5]))
+        .unwrap();
+    engine
+        .insert_document(&doc("auth gamma", "tag only", "routing", &["auth"], &[0.0, 1.0]))
+        .unwrap();
+
+    let results = engine
+        .hybrid_query(&HybridQueryRequest {
+            query_text: "(((".to_string(),
+            query_embedding: vec![1.0, 0.0, 0.0],
+            version: Some("15".to_string()),
+            top_k: 3,
+            keyword_candidate_limit: Some(2),
+            vector_candidate_limit: Some(2),
+            keyword_weight: None,
+            vector_weight: None,
+            filters: Some(HybridQueryFilters {
+                section: Some("routing".to_string()),
+                tags: vec!["auth".to_string()],
+            }),
+        })
+        .expect("tag filters should supply enough fallback candidates");
+
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].title, "auth alpha");
+    assert_eq!(results[1].title, "auth beta");
+    assert_eq!(results[2].title, "auth gamma");
+    assert!(results.iter().all(|result| result.keyword_score == Some(0.0)));
+    assert!(results.iter().all(|result| result.vector_score == Some(0.0)));
+}
+
+#[test]
 fn keyword_hit_still_keeps_semantic_only_candidate() {
     let engine = engine();
     engine

@@ -25,8 +25,10 @@ pub(crate) fn hybrid_query(
 ) -> Result<Vec<HybridSearchResult>> {
     let version = request.version.as_deref();
     let filters = request.filters.clone().unwrap_or_default();
+    let top_k = normalized_top_k(request);
     let keyword_limit = keyword_candidate_limit(request);
     let vector_limit = vector_candidate_limit(request);
+    let fallback_limit = fallback_candidate_limit(top_k, keyword_limit, vector_limit);
     let keyword_candidates =
         keyword_candidates(conn, &request.query_text, version, &filters, keyword_limit)?;
     let vector_candidates = vector_index::search(conn, &request.query_embedding, vector_limit)?;
@@ -37,6 +39,7 @@ pub(crate) fn hybrid_query(
         &filters,
         &keyword_candidates,
         &vector_candidates,
+        fallback_limit,
         tag_ids.as_deref(),
     )?;
 
@@ -67,7 +70,7 @@ pub(crate) fn hybrid_query(
         })
         .collect::<Vec<_>>();
     ranked.sort_by(|left, right| right.score.total_cmp(&left.score));
-    ranked.truncate(usize::try_from(request.top_k.max(1)).unwrap_or(usize::MAX));
+    ranked.truncate(top_k);
     Ok(ranked)
 }
 
@@ -120,12 +123,21 @@ fn vector_candidate_limit(request: &HybridQueryRequest) -> usize {
     .unwrap_or(usize::MAX)
 }
 
+fn normalized_top_k(request: &HybridQueryRequest) -> usize {
+    usize::try_from(request.top_k.max(1)).unwrap_or(usize::MAX)
+}
+
+fn fallback_candidate_limit(top_k: usize, keyword_limit: usize, vector_limit: usize) -> usize {
+    top_k.max(keyword_limit).max(vector_limit)
+}
+
 fn candidate_ids(
     conn: &Connection,
     version: Option<&str>,
     filters: &HybridQueryFilters,
     keyword_candidates: &[(i64, f32)],
     vector_candidates: &[vector_index::VectorCandidate],
+    fallback_limit: usize,
     tag_ids: Option<&[i64]>,
 ) -> Result<Vec<i64>> {
     let mut ids = BTreeSet::new();
@@ -140,7 +152,7 @@ fn candidate_ids(
             conn,
             version,
             filters,
-            keyword_candidates.len().max(vector_candidates.len()).max(1),
+            fallback_limit,
             tag_ids,
         )? {
             ids.insert(id);
