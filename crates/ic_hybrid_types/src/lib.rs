@@ -16,7 +16,8 @@ pub struct HybridQueryRequest {
     pub query_embedding: Vec<f32>,
     pub version: Option<String>,
     pub top_k: u32,
-    pub candidate_limit: Option<u32>,
+    pub keyword_candidate_limit: Option<u32>,
+    pub vector_candidate_limit: Option<u32>,
     pub keyword_weight: Option<f32>,
     pub vector_weight: Option<f32>,
     pub filters: Option<HybridQueryFilters>,
@@ -57,13 +58,4 @@ pub struct VectorSearchResult {
     pub version: Option<String>,
     pub section: Option<String>,
     pub tags: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, CandidType, PartialEq)]
-pub struct SectionIndexRecord {
-    pub section_id: String,
-    pub title: String,
-    pub summary: String,
-    pub version: Option<String>,
-    pub embedding: Vec<f32>,
 }

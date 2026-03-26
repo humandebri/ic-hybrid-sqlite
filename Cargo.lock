@@ -468,11 +468,12 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sqlite-vec",
  "tempfile",
 ]
 
 [[package]]
-name = "ic-hybrid-sqlite"
+name = "ic-hybrid-runtime"
 version = "0.1.0"
 dependencies = [
  "candid",
@@ -989,6 +990,15 @@ name = "smallvec"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
+
+[[package]]
+name = "sqlite-vec"
+version = "0.1.8-alpha.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4179f99d8cf20a813b52b0746e3d00e26d2a1a6ea2ff8ed228b171afd5ce9a6f"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "stable-fs"

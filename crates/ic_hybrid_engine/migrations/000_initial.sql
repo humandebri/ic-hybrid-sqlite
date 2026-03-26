@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS documents (
     section TEXT,
     tags_text TEXT NOT NULL DEFAULT '',
     search_text_primary TEXT NOT NULL DEFAULT '',
-    search_text_secondary TEXT NOT NULL DEFAULT '',
-    embedding_blob BLOB NOT NULL
+    search_text_secondary TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS engine_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );

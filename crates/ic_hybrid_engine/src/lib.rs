@@ -3,9 +3,9 @@
 //! This crate contains the reusable engine logic for:
 //!
 //! - document insertion via [`IndexedDocument`]
-//! - vector-only retrieval via [`HybridSqlite::search`]
-//! - keyword + vector hybrid retrieval via [`HybridSqlite::hybrid_query`]
-//! - destructive legacy schema replacement via [`HybridSqlite::migrate`]
+//! - vector-only retrieval via [`HybridEngine::search`]
+//! - keyword + vector hybrid retrieval via [`HybridEngine::hybrid_query`]
+//! - destructive legacy schema replacement via [`HybridEngine::migrate`]
 //!
 //! It intentionally excludes IC canister lifecycle, Candid service plumbing,
 //! and runtime-specific database handling.
@@ -13,9 +13,9 @@
 //! # Minimal Flow
 //!
 //! ```rust
-//! use ic_hybrid_engine::{HybridQueryRequest, HybridSqlite, IndexedDocument};
+//! use ic_hybrid_engine::{HybridEngine, HybridQueryRequest, IndexedDocument};
 //!
-//! let mut engine = HybridSqlite::open_in_memory()?;
+//! let mut engine = HybridEngine::open_in_memory()?;
 //! engine.migrate()?;
 //!
 //! engine.insert_document(&IndexedDocument {
@@ -34,7 +34,8 @@
 //!     query_embedding: vec![0.9, 0.1],
 //!     version: Some("15".to_string()),
 //!     top_k: 5,
-//!     candidate_limit: None,
+//!     keyword_candidate_limit: None,
+//!     vector_candidate_limit: None,
 //!     keyword_weight: None,
 //!     vector_weight: None,
 //!     filters: None,
@@ -60,11 +61,13 @@
 mod document;
 mod query;
 mod schema;
+mod sqlite_vec;
 mod tag_index;
 mod types;
 mod vector_search;
+mod vector_index;
 
-pub use crate::types::{HybridSqliteError, Result};
+pub use crate::types::{HybridError, Result};
 pub use ic_hybrid_types::{
     HybridQueryFilters, HybridQueryRequest, HybridSearchResult, IndexedDocument, VectorSearchResult,
 };
@@ -73,17 +76,19 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-pub struct HybridSqlite {
+pub struct HybridEngine {
     conn: Connection,
 }
 
-impl HybridSqlite {
+impl HybridEngine {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        sqlite_vec::register_auto_extension()?;
         let conn = Connection::open(path)?;
         Ok(Self { conn })
     }
 
     pub fn open_in_memory() -> Result<Self> {
+        sqlite_vec::register_auto_extension()?;
         let conn = Connection::open_in_memory()?;
         Ok(Self { conn })
     }
@@ -94,6 +99,16 @@ impl HybridSqlite {
 
     pub fn clear_documents(&self) -> Result<()> {
         schema::clear_documents(&self.conn)
+    }
+
+    // Where: crates/ic_hybrid_engine/src/lib.rs
+    // What: Explicitly fix the sqlite-vec dimension before the first insert.
+    // Why: vec0 tables are fixed-dimension, so reconfiguring after inserts would desync stored documents and vectors.
+    pub fn configure_vector_dimension(&self, dimension: u32) -> Result<()> {
+        vector_index::configure_dimension(
+            &self.conn,
+            usize::try_from(dimension).unwrap_or(usize::MAX),
+        )
     }
 
     pub fn insert_document(&self, document: &IndexedDocument) -> Result<()> {

@@ -1,4 +1,4 @@
-// Where: crates/ic_hybrid_sqlite/src/payload.rs
+// Where: crates/ic_hybrid_runtime/src/payload.rs
 // What: JSON shaping for the canister vector-search API.
 // Why: The canister search endpoint returns a small `(score, String)` payload for callers.
 use ic_hybrid_types::VectorSearchResult;

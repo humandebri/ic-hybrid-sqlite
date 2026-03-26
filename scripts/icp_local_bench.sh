@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Where: scripts/icp_local_bench.sh
-# What: Repeatable local ICP benchmark harness for the hybrid SQLite runtime canister.
+# What: Repeatable local ICP benchmark harness for the hybrid runtime canister.
 # Why: Measure canister-call wall-clock costs separately from the pure Rust engine benchmark.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,43 +62,7 @@ summarize_series() {
 }
 
 reset_canister() {
-  icp canister call -e local hybrid-sqlite reset '(0 : nat32)'
-}
-
-insert_sections() {
-  icp canister call -e local hybrid-sqlite insert_section '(record {
-    section_id = "routing";
-    title = "Routing";
-    summary = "Routing middleware auth section.";
-    version = opt "15";
-    embedding = vec { 1.0 : float32; 0.0 : float32; 0.0 : float32; 0.0 : float32 }
-  })' >/dev/null
-  icp canister call -e local hybrid-sqlite insert_section '(record {
-    section_id = "storage";
-    title = "Storage";
-    summary = "Storage cache and persistence section.";
-    version = opt "15";
-    embedding = vec { 0.0 : float32; 1.0 : float32; 0.0 : float32; 0.0 : float32 }
-  })' >/dev/null
-}
-
-insert_sections_batch() {
-  icp canister call -e local hybrid-sqlite insert_sections '(vec {
-    record {
-      section_id = "routing";
-      title = "Routing";
-      summary = "Routing middleware auth section.";
-      version = opt "15";
-      embedding = vec { 1.0 : float32; 0.0 : float32; 0.0 : float32; 0.0 : float32 }
-    };
-    record {
-      section_id = "storage";
-      title = "Storage";
-      summary = "Storage cache and persistence section.";
-      version = opt "15";
-      embedding = vec { 0.0 : float32; 1.0 : float32; 0.0 : float32; 0.0 : float32 }
-    }
-  })' >/dev/null
+  icp canister call -e local hybrid-runtime reset '(0 : nat32)'
 }
 
 seed_documents() {
@@ -118,7 +82,7 @@ seed_documents() {
       embedding='vec { 0.0 : float32; 1.0 : float32; 0.0 : float32; 0.0 : float32 }'
     fi
 
-    icp canister call -e local hybrid-sqlite insert_document "(record {
+    icp canister call -e local hybrid-runtime insert_document "(record {
       title = \"doc-${index}-${section}\";
       snippet = \"snippet ${index} ${section}\";
       citation = \"https://example.com/${section}/${index}\";
@@ -161,22 +125,23 @@ seed_documents_batch() {
     payload+=$'\n    };'
   done
   payload+=$'\n  })'
-  icp canister call -e local hybrid-sqlite insert_documents "$payload" >/dev/null
+  icp canister call -e local hybrid-runtime insert_documents "$payload" >/dev/null
 }
 
 search_query() {
-  icp canister call -e local hybrid-sqlite search \
+  icp canister call -e local hybrid-runtime search \
     '(vec { 1.0 : float32; 0.0 : float32; 0.0 : float32; 0.0 : float32 })' \
     --query -o candid
 }
 
 hybrid_keyword_query() {
-  icp canister call -e local hybrid-sqlite hybrid_query '(record {
+  icp canister call -e local hybrid-runtime hybrid_query '(record {
     query_text = "auth routing";
     query_embedding = vec { 1.0 : float32; 0.0 : float32; 0.0 : float32; 0.0 : float32 };
     version = opt "15";
     top_k = 10 : nat32;
-    candidate_limit = opt (32 : nat32);
+    keyword_candidate_limit = opt (32 : nat32);
+    vector_candidate_limit = opt (32 : nat32);
     keyword_weight = null;
     vector_weight = null;
     filters = null
@@ -184,12 +149,13 @@ hybrid_keyword_query() {
 }
 
 hybrid_tag_query() {
-  icp canister call -e local hybrid-sqlite hybrid_query '(record {
+  icp canister call -e local hybrid-runtime hybrid_query '(record {
     query_text = "auth";
     query_embedding = vec { 1.0 : float32; 0.0 : float32; 0.0 : float32; 0.0 : float32 };
     version = opt "15";
     top_k = 10 : nat32;
-    candidate_limit = opt (32 : nat32);
+    keyword_candidate_limit = opt (32 : nat32);
+    vector_candidate_limit = opt (32 : nat32);
     keyword_weight = null;
     vector_weight = null;
     filters = opt record {
@@ -199,8 +165,8 @@ hybrid_tag_query() {
   })' --query -o candid
 }
 
-seed_single_ms="$(measure_ms "reset_canister; insert_sections; seed_documents ${DOC_COUNT}")"
-seed_batch_ms="$(measure_ms "reset_canister; insert_sections_batch; seed_documents_batch ${DOC_COUNT}")"
+seed_single_ms="$(measure_ms "reset_canister; seed_documents ${DOC_COUNT}")"
+seed_batch_ms="$(measure_ms "reset_canister; seed_documents_batch ${DOC_COUNT}")"
 
 search_samples=()
 hybrid_samples=()
@@ -210,13 +176,12 @@ batch_seed_samples=()
 
 for ((run = 0; run < RUNS; run++)); do
   reset_canister >/dev/null
-  insert_sections_batch
   seed_documents_batch "${DOC_COUNT}"
   search_samples+=("$(measure_ms "search_query")")
   hybrid_samples+=("$(measure_ms "hybrid_keyword_query")")
   tag_samples+=("$(measure_ms "hybrid_tag_query")")
-  single_seed_samples+=("$(measure_ms "reset_canister; insert_sections; seed_documents ${DOC_COUNT}")")
-  batch_seed_samples+=("$(measure_ms "reset_canister; insert_sections_batch; seed_documents_batch ${DOC_COUNT}")")
+  single_seed_samples+=("$(measure_ms "reset_canister; seed_documents ${DOC_COUNT}")")
+  batch_seed_samples+=("$(measure_ms "reset_canister; seed_documents_batch ${DOC_COUNT}")")
 done
 
 {

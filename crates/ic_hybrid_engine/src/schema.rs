@@ -1,9 +1,9 @@
 // Where: src/schema.rs
-// What: Schema creation and reset helpers for the SQLite hybrid retrieval database.
-// Why: Keep migration mechanics small and explicit without canister-specific tooling.
-use rusqlite::{Connection, OptionalExtension, params};
+// What: Schema creation, reset, and validation helpers for the hybrid retrieval database.
+// Why: Keep migration mechanics explicit while rejecting vector index corruption we cannot rebuild.
+use rusqlite::{Connection, params};
 
-use crate::types::Result;
+use crate::{types::Result, vector_index};
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/000_initial.sql"),
@@ -21,14 +21,13 @@ const REQUIRED_DOCUMENT_COLUMNS: &[&str] = &[
     "tags_text",
     "search_text_primary",
     "search_text_secondary",
-    "embedding_blob",
 ];
+const REQUIRED_ENGINE_CONFIG_COLUMNS: &[&str] = &["key", "value"];
 const REQUIRED_FTS_COLUMNS: &[&str] = &["primary_text", "secondary_text", "tags_text"];
 
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
-    let needs_reset = documents_table_is_legacy(&tx)?;
-    if needs_reset {
+    if schema_is_legacy(&tx)? {
         drop_all_tables(&tx)?;
     }
     for migration in MIGRATIONS {
@@ -37,29 +36,47 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
     if derived_indexes_need_rebuild(&tx)? {
         rebuild_derived_indexes(&tx)?;
     }
+    vector_index::validate_consistency(&tx)?;
     tx.commit()?;
     Ok(())
 }
 
 pub fn clear_documents(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM document_tags", [])?;
-    conn.execute("DELETE FROM documents", [])?;
-    conn.execute("DELETE FROM documents_fts", [])?;
+    conn.execute_batch(
+        "
+        BEGIN IMMEDIATE;
+        DELETE FROM document_tags;
+        DELETE FROM documents;
+        DELETE FROM documents_fts;
+        COMMIT;
+        ",
+    )?;
+    vector_index::clear(conn)?;
     Ok(())
 }
 
-fn documents_table_is_legacy(conn: &Connection) -> Result<bool> {
-    if !table_exists(conn, "documents")? {
+fn schema_is_legacy(conn: &Connection) -> Result<bool> {
+    if !vector_index::table_exists(conn, "documents")? {
         return Ok(false);
     }
-    let columns = table_columns(conn, "documents")?;
-    Ok(REQUIRED_DOCUMENT_COLUMNS
+    let document_columns = table_columns(conn, "documents")?;
+    if REQUIRED_DOCUMENT_COLUMNS
         .iter()
-        .any(|required| !columns.iter().any(|column| column == required)))
+        .any(|required| !document_columns.iter().any(|column| column == required))
+    {
+        return Ok(true);
+    }
+    if !vector_index::table_exists(conn, "engine_config")? {
+        return Ok(true);
+    }
+    let config_columns = table_columns(conn, "engine_config")?;
+    Ok(REQUIRED_ENGINE_CONFIG_COLUMNS
+        .iter()
+        .any(|required| !config_columns.iter().any(|column| column == required)))
 }
 
 fn derived_indexes_need_rebuild(conn: &Connection) -> Result<bool> {
-    if !table_exists(conn, "documents")? {
+    if !vector_index::table_exists(conn, "documents")? {
         return Ok(false);
     }
     let document_count = row_count(conn, "documents")?;
@@ -69,7 +86,7 @@ fn derived_indexes_need_rebuild(conn: &Connection) -> Result<bool> {
     if !fts_columns_are_current(conn)? || row_count(conn, "documents_fts")? != document_count {
         return Ok(true);
     }
-    if !table_exists(conn, "document_tags")? {
+    if !vector_index::table_exists(conn, "document_tags")? {
         return Ok(true);
     }
     let tagged_documents = conn.query_row(
@@ -77,10 +94,7 @@ fn derived_indexes_need_rebuild(conn: &Connection) -> Result<bool> {
         [],
         |row| row.get::<_, i64>(0),
     )?;
-    if tagged_documents > 0 && row_count(conn, "document_tags")? == 0 {
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(tagged_documents > 0 && row_count(conn, "document_tags")? == 0)
 }
 
 fn rebuild_derived_indexes(conn: &Connection) -> Result<()> {
@@ -135,28 +149,17 @@ fn decode_tags_text(tags_text: &str) -> Vec<String> {
 fn drop_all_tables(conn: &Connection) -> Result<()> {
     conn.execute("DROP TABLE IF EXISTS documents_fts", [])?;
     conn.execute("DROP TABLE IF EXISTS document_tags", [])?;
+    conn.execute("DROP TABLE IF EXISTS engine_config", [])?;
+    vector_index::clear(conn)?;
     conn.execute("DROP TABLE IF EXISTS documents", [])?;
     Ok(())
 }
 
 fn fts_columns_are_current(conn: &Connection) -> Result<bool> {
-    if !table_exists(conn, "documents_fts")? {
+    if !vector_index::table_exists(conn, "documents_fts")? {
         return Ok(false);
     }
-    let columns = table_columns(conn, "documents_fts")?;
-    Ok(columns == REQUIRED_FTS_COLUMNS)
-}
-
-fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
-    let exists = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1 LIMIT 1",
-            [table],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?
-        .is_some();
-    Ok(exists)
+    Ok(table_columns(conn, "documents_fts")? == REQUIRED_FTS_COLUMNS)
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {

@@ -1,11 +1,13 @@
 // Where: crates/ic_hybrid_engine/tests/pbt_invariants.rs
 // What: Property-based tests for hybrid engine invariants over varied inputs.
 // Why: Exercise broad combinations of documents and query parameters beyond example-based tests.
-use ic_hybrid_engine::{HybridQueryFilters, HybridQueryRequest, HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridEngine, HybridQueryFilters, HybridQueryRequest, IndexedDocument};
 use proptest::prelude::*;
 
-fn engine() -> HybridSqlite {
-    let mut engine = HybridSqlite::open_in_memory().expect("db should open");
+const EMBEDDING_DIM: usize = 4;
+
+fn engine() -> HybridEngine {
+    let mut engine = HybridEngine::open_in_memory().expect("db should open");
     engine.migrate().expect("migrations should apply");
     engine
 }
@@ -23,7 +25,7 @@ fn safe_tags() -> impl Strategy<Value = Vec<String>> {
 }
 
 fn embedding() -> impl Strategy<Value = Vec<f32>> {
-    prop::collection::vec(-1.0_f32..1.0_f32, 2..5)
+    prop::collection::vec(-1.0_f32..1.0_f32, EMBEDDING_DIM)
 }
 
 fn document() -> impl Strategy<Value = IndexedDocument> {
@@ -70,7 +72,8 @@ proptest! {
         query_text in safe_text(),
         query_embedding in embedding(),
         top_k in 1_u32..8,
-        candidate_limit in prop::option::of(1_u32..16),
+        keyword_candidate_limit in prop::option::of(1_u32..16),
+        vector_candidate_limit in prop::option::of(1_u32..16),
         keyword_weight in prop::option::of(0.0_f32..1.0),
         vector_weight in prop::option::of(0.0_f32..1.0),
         filters in filters(),
@@ -85,7 +88,8 @@ proptest! {
             query_embedding,
             version: None,
             top_k,
-            candidate_limit,
+            keyword_candidate_limit,
+            vector_candidate_limit,
             keyword_weight,
             vector_weight,
             filters,
@@ -121,7 +125,8 @@ proptest! {
             query_embedding,
             version: None,
             top_k: 8,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
             filters: None,

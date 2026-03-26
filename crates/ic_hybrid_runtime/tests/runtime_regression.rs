@@ -1,14 +1,11 @@
-// Where: crates/ic_hybrid_sqlite/tests/runtime_regression.rs
-// What: Runtime regression tests for reset, section overwrite, and JSON payload stability.
-// Why: Cover canister-facing behaviors that the engine tests do not exercise directly.
-use ic_hybrid_sqlite::{
-    HybridCanisterRuntime, HybridQueryRequest, IndexedDocument, SectionIndexRecord,
-};
-use serde_json::Value;
+// Where: crates/ic_hybrid_runtime/tests/runtime_regression.rs
+// What: Runtime regression tests for reset, query delegation, and vector search stability.
+// Why: Cover runtime-level behaviors that the engine tests do not exercise directly.
+use ic_hybrid_runtime::{HybridQueryRequest, HybridRuntime, IndexedDocument};
 
-fn runtime() -> (tempfile::TempDir, HybridCanisterRuntime) {
+fn runtime() -> (tempfile::TempDir, HybridRuntime) {
     let dir = tempfile::tempdir().expect("temp dir should exist");
-    let runtime = HybridCanisterRuntime::new(dir.path().join("runtime.sqlite3"));
+    let runtime = HybridRuntime::new(dir.path().join("runtime.sqlite3"));
     runtime.run_migrations().expect("migrations should apply");
     (dir, runtime)
 }
@@ -27,20 +24,11 @@ fn doc(title: &str, section: &str, tags: &[&str], embedding: &[f32]) -> IndexedD
 }
 
 #[test]
-fn reset_clears_documents_and_sections() {
+fn reset_clears_documents_and_queries() {
     let (_dir, runtime) = runtime();
     runtime
         .insert_document(doc("routing auth", "routing", &["auth"], &[1.0, 0.0]))
         .expect("document should insert");
-    runtime
-        .insert_section(SectionIndexRecord {
-            section_id: "routing".to_string(),
-            title: "Routing".to_string(),
-            summary: "routing auth summary".to_string(),
-            version: Some("15".to_string()),
-            embedding: vec![1.0, 0.0],
-        })
-        .expect("section should insert");
 
     runtime.reset(0).expect("reset should succeed");
 
@@ -53,7 +41,8 @@ fn reset_clears_documents_and_sections() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 5,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
             filters: None,
@@ -65,29 +54,14 @@ fn reset_clears_documents_and_sections() {
 }
 
 #[test]
-fn insert_section_overwrites_existing_scope_key() {
+fn later_document_can_rank_ahead_without_section_layer() {
     let (_dir, runtime) = runtime();
     runtime
+        .insert_document(doc("routing stale", "routing", &["stale"], &[0.0, 1.0]))
+        .expect("initial document should insert");
+    runtime
         .insert_document(doc("routing auth", "routing", &["auth"], &[1.0, 0.0]))
-        .expect("document should insert");
-    runtime
-        .insert_section(SectionIndexRecord {
-            section_id: "routing".to_string(),
-            title: "Routing Old".to_string(),
-            summary: "outdated summary".to_string(),
-            version: Some("15".to_string()),
-            embedding: vec![0.0, 1.0],
-        })
-        .expect("initial section should insert");
-    runtime
-        .insert_section(SectionIndexRecord {
-            section_id: "routing".to_string(),
-            title: "Routing New".to_string(),
-            summary: "routing auth middleware".to_string(),
-            version: Some("15".to_string()),
-            embedding: vec![1.0, 0.0],
-        })
-        .expect("replacement section should insert");
+        .expect("replacement document should insert");
 
     let results = runtime
         .hybrid_query(HybridQueryRequest {
@@ -95,7 +69,8 @@ fn insert_section_overwrites_existing_scope_key() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
             filters: None,
@@ -109,12 +84,12 @@ fn insert_section_overwrites_existing_scope_key() {
             .as_ref()
             .expect("match reasons should exist")
             .iter()
-            .any(|item| item == "section:candidate")
+            .any(|item| item == "keyword:candidate")
     );
 }
 
 #[test]
-fn search_payload_is_valid_json_for_multiple_documents() {
+fn search_returns_structured_results_for_multiple_documents() {
     let (_dir, runtime) = runtime();
     runtime
         .insert_document(doc(
@@ -133,11 +108,11 @@ fn search_payload_is_valid_json_for_multiple_documents() {
         .expect("search should succeed");
 
     assert!(!results.is_empty());
-    for (_score, payload) in results {
-        let json: Value = serde_json::from_str(&payload).expect("payload should parse as json");
-        assert!(json["title"].as_str().is_some());
-        assert!(json["citation"].as_str().is_some());
-        assert!(json["section"].as_str().is_some());
+    for result in results {
+        assert!(!result.title.trim().is_empty());
+        assert!(!result.citation.trim().is_empty());
+        assert!(result.section.is_some());
+        assert!(result.score.is_finite());
     }
 }
 
@@ -159,7 +134,7 @@ fn batch_document_insert_populates_search_results() {
 }
 
 #[test]
-fn batch_section_insert_supports_section_narrowing() {
+fn batch_document_insert_supports_document_level_hybrid_query() {
     let (_dir, runtime) = runtime();
     runtime
         .insert_documents(vec![
@@ -167,24 +142,6 @@ fn batch_section_insert_supports_section_narrowing() {
             doc("storage blob", "storage", &["storage"], &[0.0, 1.0]),
         ])
         .expect("batch documents should insert");
-    runtime
-        .insert_sections(vec![
-            SectionIndexRecord {
-                section_id: "routing".to_string(),
-                title: "Routing".to_string(),
-                summary: "routing auth summary".to_string(),
-                version: Some("15".to_string()),
-                embedding: vec![1.0, 0.0],
-            },
-            SectionIndexRecord {
-                section_id: "storage".to_string(),
-                title: "Storage".to_string(),
-                summary: "storage blob summary".to_string(),
-                version: Some("15".to_string()),
-                embedding: vec![0.0, 1.0],
-            },
-        ])
-        .expect("batch sections should insert");
 
     let results = runtime
         .hybrid_query(HybridQueryRequest {
@@ -192,7 +149,8 @@ fn batch_section_insert_supports_section_narrowing() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
             filters: None,
@@ -203,41 +161,21 @@ fn batch_section_insert_supports_section_narrowing() {
 }
 
 #[test]
-fn oversized_batch_is_rejected() {
+fn large_batch_insert_is_accepted_for_runtime_api() {
     let (_dir, runtime) = runtime();
-    let huge = "x".repeat(2_100_000);
-    let error = runtime
-        .insert_documents(vec![IndexedDocument {
-            title: "too-large".to_string(),
-            snippet: huge.clone(),
-            citation: "https://example.com/too-large".to_string(),
-            content: huge,
-            version: Some("15".to_string()),
-            section: Some("routing".to_string()),
-            tags: vec!["auth".to_string()],
-            embedding: vec![1.0, 0.0],
-        }])
-        .expect_err("oversized batch should fail");
-
-    assert!(error.contains("insert_documents payload too large"));
-}
-
-#[test]
-fn large_batch_under_limit_is_accepted() {
-    let (_dir, runtime) = runtime();
-    let medium = "x".repeat(900_000);
+    let medium = "x".repeat(2_100_000);
     runtime
         .insert_documents(vec![IndexedDocument {
-            title: "under-limit".to_string(),
+            title: "runtime-direct".to_string(),
             snippet: medium.clone(),
-            citation: "https://example.com/under-limit".to_string(),
+            citation: "https://example.com/runtime-direct".to_string(),
             content: medium,
             version: Some("15".to_string()),
             section: Some("routing".to_string()),
             tags: vec!["auth".to_string()],
             embedding: vec![1.0, 0.0],
         }])
-        .expect("large but bounded batch should succeed");
+        .expect("runtime API should not enforce canister payload limits");
 
     let results = runtime
         .search(vec![1.0, 0.0])
@@ -272,7 +210,7 @@ fn failed_batch_document_insert_is_atomic() {
 }
 
 #[test]
-fn hybrid_query_keeps_matching_documents_without_section_index_entries() {
+fn hybrid_query_keeps_matching_documents_across_sections() {
     let (_dir, runtime) = runtime();
     runtime
         .insert_document(doc("routing auth", "routing", &["auth"], &[1.0, 0.0]))
@@ -280,15 +218,6 @@ fn hybrid_query_keeps_matching_documents_without_section_index_entries() {
     runtime
         .insert_document(doc("general auth", "general", &["auth"], &[0.95, 0.05]))
         .expect("document should insert");
-    runtime
-        .insert_section(SectionIndexRecord {
-            section_id: "routing".to_string(),
-            title: "Routing".to_string(),
-            summary: "routing auth summary".to_string(),
-            version: Some("15".to_string()),
-            embedding: vec![1.0, 0.0],
-        })
-        .expect("section should insert");
 
     let results = runtime
         .hybrid_query(HybridQueryRequest {
@@ -296,7 +225,8 @@ fn hybrid_query_keeps_matching_documents_without_section_index_entries() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 5,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
             filters: None,
@@ -339,24 +269,6 @@ fn hybrid_query_does_not_collapse_distinct_documents_with_same_metadata() {
             embedding: vec![0.95, 0.05],
         })
         .expect("storage document should insert");
-    runtime
-        .insert_section(SectionIndexRecord {
-            section_id: "routing".to_string(),
-            title: "Routing".to_string(),
-            summary: "routing auth summary".to_string(),
-            version: Some("15".to_string()),
-            embedding: vec![1.0, 0.0],
-        })
-        .expect("routing section should insert");
-    runtime
-        .insert_section(SectionIndexRecord {
-            section_id: "storage".to_string(),
-            title: "Storage".to_string(),
-            summary: "storage auth summary".to_string(),
-            version: Some("15".to_string()),
-            embedding: vec![0.95, 0.05],
-        })
-        .expect("storage section should insert");
 
     let results = runtime
         .hybrid_query(HybridQueryRequest {
@@ -364,7 +276,8 @@ fn hybrid_query_does_not_collapse_distinct_documents_with_same_metadata() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 5,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
             filters: None,

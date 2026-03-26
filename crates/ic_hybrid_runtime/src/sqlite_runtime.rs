@@ -1,15 +1,17 @@
-// Where: crates/ic_hybrid_sqlite/src/sqlite_runtime.rs
+// Where: crates/ic_hybrid_runtime/src/sqlite_runtime.rs
 // What: Runtime SQLite wrapper for wasm canisters and host-side tests.
 // Why: Keep `ic-rusqlite` and host `rusqlite` switching inside the runtime crate.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[cfg(target_arch = "wasm32")]
+#[allow(unused_imports)]
 pub use ic_rusqlite::rusqlite;
 #[cfg(target_arch = "wasm32")]
+#[allow(unused_imports)]
 pub use ic_rusqlite::{Connection, close_connection, with_connection};
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::{cell::RefCell, cell::RefMut};
+use std::{cell::RefCell, cell::RefMut, path::Path};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use rusqlite::{self, Connection};
@@ -62,11 +64,6 @@ pub fn default_database_path() -> PathBuf {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        std::env::temp_dir().join("ic-hybrid-sqlite-runtime.sqlite3")
+        std::env::temp_dir().join("ic-hybrid-runtime.sqlite3")
     }
-}
-
-pub fn open_database_connection(path: &Path) -> rusqlite::Result<Connection> {
-    prepare_database();
-    Connection::open(path)
 }

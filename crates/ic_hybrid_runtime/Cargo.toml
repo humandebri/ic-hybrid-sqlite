@@ -1,12 +1,13 @@
 [package]
-name = "ic-hybrid-sqlite"
+name = "ic-hybrid-runtime"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "IC runtime and canister-facing API for hybrid SQLite retrieval."
+description = "IC canister runtime adapter for the ic-hybrid retrieval engine."
 repository = "https://github.com/ICME-Lab/ic-hybrid-sqlite"
 
 [lib]
+name = "ic_hybrid_runtime"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

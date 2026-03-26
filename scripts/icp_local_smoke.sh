@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Where: scripts/icp_local_smoke.sh
-# What: Reproducible local ICP smoke test for the hybrid SQLite runtime canister.
+# What: Reproducible local ICP smoke test for the hybrid runtime canister.
 # Why: Keep local deploy-and-call verification scriptable without committing generated state.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,9 +32,9 @@ fi
 icp build
 icp deploy -e local -y
 
-icp canister call -e local hybrid-sqlite reset '(0 : nat32)' >/dev/null
+icp canister call -e local hybrid-runtime reset '(0 : nat32)' >/dev/null
 
-icp canister call -e local hybrid-sqlite insert_document '(record {
+icp canister call -e local hybrid-runtime insert_document '(record {
   title = "Routing Auth";
   snippet = "Middleware auth guide for secured routes.";
   citation = "https://example.com/routing-auth";
@@ -45,16 +45,8 @@ icp canister call -e local hybrid-sqlite insert_document '(record {
   embedding = vec { 1.0 : float32; 0.0 : float32 }
 })' >/dev/null
 
-icp canister call -e local hybrid-sqlite insert_section '(record {
-  section_id = "routing";
-  title = "Routing";
-  summary = "Routing middleware auth section.";
-  version = opt "15";
-  embedding = vec { 1.0 : float32; 0.0 : float32 }
-})' >/dev/null
-
 SEARCH_OUTPUT="$(
-  icp canister call -e local hybrid-sqlite search \
+  icp canister call -e local hybrid-runtime search \
     '(vec { 1.0 : float32; 0.0 : float32 })' \
     --query \
     -o candid
@@ -74,12 +66,13 @@ if ! grep -q '"section":"routing"' <<<"$SEARCH_OUTPUT"; then
 fi
 
 HYBRID_OUTPUT="$(
-  icp canister call -e local hybrid-sqlite hybrid_query '(record {
+  icp canister call -e local hybrid-runtime hybrid_query '(record {
     query_text = "routing auth";
     query_embedding = vec { 1.0 : float32; 0.0 : float32 };
     version = opt "15";
     top_k = 3 : nat32;
-    candidate_limit = opt (8 : nat32);
+    keyword_candidate_limit = opt (8 : nat32);
+    vector_candidate_limit = opt (8 : nat32);
     keyword_weight = null;
     vector_weight = null;
     filters = null

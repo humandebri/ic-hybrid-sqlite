@@ -2,6 +2,6 @@
 members = [
     "crates/ic_hybrid_types",
     "crates/ic_hybrid_engine",
-    "crates/ic_hybrid_sqlite",
+    "crates/ic_hybrid_runtime",
 ]
 resolver = "2"

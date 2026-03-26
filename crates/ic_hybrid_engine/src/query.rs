@@ -1,14 +1,15 @@
 // Where: src/query.rs
-// What: Ranking and query execution for vector search and weighted hybrid retrieval.
-// Why: Keep scoring logic isolated from schema and document parsing concerns.
+// What: Ranking and query execution for weighted keyword + sqlite-vec hybrid retrieval.
+// Why: Keep score fusion isolated from storage, vec0 lifecycle, and runtime wiring.
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, params_from_iter, types::Value};
 
 use crate::{
-    document::{DocumentRow, load_documents_by_ids},
+    document::{DocumentRow, append_optional_text_filter, document_matches_filters, load_documents_by_ids},
     tag_index::{append_tag_filter, matching_document_ids, normalized_tags},
     types::Result,
+    vector_index,
 };
 use ic_hybrid_types::{HybridQueryFilters, HybridQueryRequest, HybridSearchResult};
 
@@ -24,29 +25,33 @@ pub(crate) fn hybrid_query(
 ) -> Result<Vec<HybridSearchResult>> {
     let version = request.version.as_deref();
     let filters = request.filters.clone().unwrap_or_default();
-    let limit = candidate_limit(request);
+    let keyword_limit = keyword_candidate_limit(request);
+    let vector_limit = vector_candidate_limit(request);
     let keyword_candidates =
-        keyword_candidates(conn, &request.query_text, version, &filters, limit)?;
+        keyword_candidates(conn, &request.query_text, version, &filters, keyword_limit)?;
+    let vector_candidates = vector_index::search(conn, &request.query_embedding, vector_limit)?;
     let tag_ids = matching_tag_ids(conn, version, &filters)?;
     let candidate_ids = candidate_ids(
         conn,
         version,
         &filters,
-        limit,
         &keyword_candidates,
+        &vector_candidates,
         tag_ids.as_deref(),
     )?;
-    // Candidate generation already applies version/section/tag filters.
-    // The final load should only materialize those ranked ids in the same order.
-    let mut documents = load_documents_by_ids(conn, &candidate_ids)?;
+
+    let documents = load_documents_by_ids(conn, &candidate_ids)?
+        .into_iter()
+        .filter(|document| document_matches_filters(document, version, &filters))
+        .collect::<Vec<_>>();
     if documents.is_empty() {
         return Ok(Vec::new());
     }
 
     let keyword_scores = keyword_score_map(&keyword_candidates);
+    let vector_scores = vector_score_map(&vector_candidates);
     let (keyword_weight, vector_weight) =
         normalized_weights(request.keyword_weight, request.vector_weight);
-    score_documents_by_vector(&mut documents, &request.query_embedding);
 
     let mut ranked = documents
         .into_iter()
@@ -55,13 +60,14 @@ pub(crate) fn hybrid_query(
                 document,
                 &filters,
                 &keyword_scores,
+                &vector_scores,
                 keyword_weight,
                 vector_weight,
             )
         })
         .collect::<Vec<_>>();
     ranked.sort_by(|left, right| right.score.total_cmp(&left.score));
-    ranked.truncate(request.top_k.max(1) as usize);
+    ranked.truncate(usize::try_from(request.top_k.max(1)).unwrap_or(usize::MAX));
     Ok(ranked)
 }
 
@@ -69,11 +75,13 @@ fn map_result(
     document: DocumentRow,
     filters: &HybridQueryFilters,
     keyword_scores: &HashMap<i64, f32>,
+    vector_scores: &HashMap<i64, f32>,
     keyword_weight: f32,
     vector_weight: f32,
 ) -> HybridSearchResult {
     let keyword_score = keyword_scores.get(&document.id).copied().unwrap_or(0.0);
-    let score = keyword_weight * keyword_score + vector_weight * document.vector_score;
+    let vector_score = vector_scores.get(&document.id).copied().unwrap_or(0.0);
+    let score = keyword_weight * keyword_score + vector_weight * vector_score;
     HybridSearchResult {
         title: document.title,
         snippet: document.snippet,
@@ -81,45 +89,62 @@ fn map_result(
         version: document.version,
         score,
         keyword_score: Some(keyword_score),
-        vector_score: Some(document.vector_score),
+        vector_score: Some(vector_score),
         section: document.section,
         tags: Some(document.tags.clone()),
-        match_reasons: Some(match_reasons(
-            &document.tags,
-            filters,
-            keyword_score,
-            document.vector_score,
-        )),
+        match_reasons: Some(match_reasons(&document.tags, filters, keyword_score, vector_score)),
     }
 }
 
-fn candidate_limit(request: &HybridQueryRequest) -> usize {
-    request
-        .candidate_limit
-        .unwrap_or((request.top_k.max(1) as usize * KEYWORD_OVERFLOW.max(VECTOR_OVERFLOW)) as u32)
-        as usize
+fn keyword_candidate_limit(request: &HybridQueryRequest) -> usize {
+    usize::try_from(
+        request.keyword_candidate_limit.unwrap_or(
+            u32::try_from(
+                usize::try_from(request.top_k.max(1)).unwrap_or(usize::MAX) * KEYWORD_OVERFLOW,
+            )
+            .unwrap_or(u32::MAX),
+        ),
+    )
+    .unwrap_or(usize::MAX)
+}
+
+fn vector_candidate_limit(request: &HybridQueryRequest) -> usize {
+    usize::try_from(
+        request.vector_candidate_limit.unwrap_or(
+            u32::try_from(
+                usize::try_from(request.top_k.max(1)).unwrap_or(usize::MAX) * VECTOR_OVERFLOW,
+            )
+            .unwrap_or(u32::MAX),
+        ),
+    )
+    .unwrap_or(usize::MAX)
 }
 
 fn candidate_ids(
     conn: &Connection,
     version: Option<&str>,
     filters: &HybridQueryFilters,
-    limit: usize,
     keyword_candidates: &[(i64, f32)],
+    vector_candidates: &[vector_index::VectorCandidate],
     tag_ids: Option<&[i64]>,
 ) -> Result<Vec<i64>> {
     let mut ids = BTreeSet::new();
     for (id, _) in keyword_candidates {
-        if ids.len() >= limit {
-            break;
-        }
         ids.insert(*id);
     }
-    for id in fallback_candidate_ids(conn, version, filters, limit, tag_ids)? {
-        if ids.len() >= limit {
-            break;
+    for candidate in vector_candidates {
+        ids.insert(candidate.id);
+    }
+    if ids.is_empty() || tag_ids.is_some() {
+        for id in fallback_candidate_ids(
+            conn,
+            version,
+            filters,
+            keyword_candidates.len().max(vector_candidates.len()).max(1),
+            tag_ids,
+        )? {
+            ids.insert(id);
         }
-        ids.insert(id);
     }
     Ok(ids.into_iter().collect())
 }
@@ -145,15 +170,11 @@ fn keyword_candidates(
     );
     let mut values = vec![Value::from(normalized)];
     append_optional_text_filter(&mut sql, &mut values, "d.version", version);
-    append_optional_text_filter(
-        &mut sql,
-        &mut values,
-        "d.section",
-        filters.section.as_deref(),
-    );
+    append_optional_text_filter(&mut sql, &mut values, "d.section", filters.section.as_deref());
     append_tag_filter(&mut sql, &mut values, "d.id", &normalized_tags);
     sql.push_str("\n        ORDER BY bm25(documents_fts, 6.0, 1.0, 3.0)\n        LIMIT ?");
     values.push(Value::from(i64::try_from(limit).unwrap_or(i64::MAX)));
+
     let mut stmt = conn.prepare(&sql)?;
     let ids = stmt
         .query_map(params_from_iter(values.iter()), |row| row.get::<_, i64>(0))?
@@ -196,6 +217,15 @@ fn keyword_score_map(keyword_candidates: &[(i64, f32)]) -> HashMap<i64, f32> {
     keyword_candidates.iter().copied().collect()
 }
 
+fn vector_score_map(
+    vector_candidates: &[vector_index::VectorCandidate],
+) -> HashMap<i64, f32> {
+    vector_candidates
+        .iter()
+        .map(|candidate| (candidate.id, candidate.score))
+        .collect()
+}
+
 fn matching_tag_ids(
     conn: &Connection,
     version: Option<&str>,
@@ -203,12 +233,6 @@ fn matching_tag_ids(
 ) -> Result<Option<Vec<i64>>> {
     let normalized = normalized_tags(&filters.tags);
     matching_document_ids(conn, version, filters.section.as_deref(), &normalized)
-}
-
-fn score_documents_by_vector(documents: &mut [DocumentRow], query_embedding: &[f32]) {
-    for document in documents {
-        document.vector_score = cosine_similarity(query_embedding, &document.embedding);
-    }
 }
 
 fn normalized_weights(keyword_weight: Option<f32>, vector_weight: Option<f32>) -> (f32, f32) {
@@ -253,20 +277,6 @@ fn reciprocal_rank(rank: usize) -> f32 {
     1.0 / (RECIPROCAL_RANK_K + rank as f32 + 1.0)
 }
 
-fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
-    if left.is_empty() || right.is_empty() || left.len() != right.len() {
-        return 0.0;
-    }
-    let dot = left.iter().zip(right).map(|(l, r)| l * r).sum::<f32>();
-    let left_norm = left.iter().map(|value| value * value).sum::<f32>().sqrt();
-    let right_norm = right.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if left_norm == 0.0 || right_norm == 0.0 {
-        0.0
-    } else {
-        dot / (left_norm * right_norm)
-    }
-}
-
 fn normalize_query_text(query_text: &str) -> String {
     query_text
         .chars()
@@ -279,20 +289,8 @@ fn normalize_query_text(query_text: &str) -> String {
         })
         .collect::<String>()
         .split_whitespace()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn append_optional_text_filter(
-    sql: &mut String,
-    values: &mut Vec<Value>,
-    column: &str,
-    value: Option<&str>,
-) {
-    if let Some(value) = value {
-        sql.push_str("\n          AND ");
-        sql.push_str(column);
-        sql.push_str(" = ?");
-        values.push(Value::from(value.to_string()));
-    }
 }

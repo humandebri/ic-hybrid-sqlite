@@ -8,7 +8,8 @@ type HybridQueryRequest = record {
   query_embedding : vec float32;
   version : opt text;
   top_k : nat32;
-  candidate_limit : opt nat32;
+  keyword_candidate_limit : opt nat32;
+  vector_candidate_limit : opt nat32;
   keyword_weight : opt float32;
   vector_weight : opt float32;
   filters : opt HybridQueryFilters;
@@ -38,20 +39,10 @@ type IndexedDocument = record {
   embedding : vec float32;
 };
 
-type SectionIndexRecord = record {
-  section_id : text;
-  title : text;
-  summary : text;
-  version : opt text;
-  embedding : vec float32;
-};
-
 service : (vec IndexedDocument) -> {
   reset : (nat32) -> ();
   insert_document : (IndexedDocument) -> ();
   insert_documents : (vec IndexedDocument) -> ();
-  insert_section : (SectionIndexRecord) -> ();
-  insert_sections : (vec SectionIndexRecord) -> ();
   search : (vec float32) -> (vec record { float32; text }) query;
   hybrid_query : (HybridQueryRequest) -> (vec HybridSearchResult) query;
 }

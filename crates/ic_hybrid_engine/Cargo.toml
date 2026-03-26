@@ -3,12 +3,13 @@ name = "ic-hybrid-engine"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "SQLite-backed hybrid retrieval engine used by the IC hybrid SQLite runtime."
+description = "Document-level hybrid retrieval engine for IC and host-side applications."
 repository = "https://github.com/ICME-Lab/ic-hybrid-sqlite"
 
 [dependencies]
 ic-hybrid-types = { path = "../ic_hybrid_types" }
 rusqlite = { version = "0.37.0", features = ["bundled"] }
+sqlite-vec = "0.1.8-alpha.1"
 
 [dev-dependencies]
 proptest = "1.6.0"

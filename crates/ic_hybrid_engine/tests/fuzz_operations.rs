@@ -1,15 +1,15 @@
 // Where: crates/ic_hybrid_engine/tests/fuzz_operations.rs
 // What: Seeded randomized operation test for the engine API.
 // Why: Approximate fuzzing by hammering varied operation sequences and asserting invariant safety.
-use ic_hybrid_engine::{HybridQueryRequest, HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridEngine, HybridQueryRequest, IndexedDocument};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 const SEEDS: std::ops::Range<u64> = 0..16;
 const OPS_PER_SEED: usize = 64;
 const EMBEDDING_DIM: usize = 4;
 
-fn engine() -> HybridSqlite {
-    let mut engine = HybridSqlite::open_in_memory().expect("db should open");
+fn engine() -> HybridEngine {
+    let mut engine = HybridEngine::open_in_memory().expect("db should open");
     engine.migrate().expect("migrations should apply");
     engine
 }
@@ -83,7 +83,8 @@ fn seeded_randomized_operation_sequences_do_not_break_invariants() {
                             query_embedding: random_embedding(&mut rng),
                             version: None,
                             top_k: rng.random_range(1_u32..8),
-                            candidate_limit: Some(rng.random_range(1_u32..12)),
+                            keyword_candidate_limit: Some(rng.random_range(1_u32..12)),
+                            vector_candidate_limit: Some(rng.random_range(1_u32..12)),
                             keyword_weight: Some(rng.random_range(0.0_f32..1.0_f32)),
                             vector_weight: Some(rng.random_range(0.0_f32..1.0_f32)),
                             filters: None,

@@ -4,7 +4,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use ic_hybrid_engine::{HybridQueryFilters, HybridQueryRequest, HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridEngine, HybridQueryFilters, HybridQueryRequest, IndexedDocument};
 use serde::Serialize;
 
 const TOP_K: u32 = 10;
@@ -32,7 +32,8 @@ struct PerfCaseReport {
     query_kind: String,
     doc_count: usize,
     result_count: usize,
-    candidate_limit: Option<u32>,
+    keyword_candidate_limit: Option<u32>,
+    vector_candidate_limit: Option<u32>,
     top_k: Option<u32>,
     avg_micros: u128,
     min_micros: u128,
@@ -46,8 +47,8 @@ enum PerfCase {
     HybridTagFiltered,
 }
 
-fn engine() -> HybridSqlite {
-    let mut engine = HybridSqlite::open_in_memory().expect("db should open");
+fn engine() -> HybridEngine {
+    let mut engine = HybridEngine::open_in_memory().expect("db should open");
     engine.migrate().expect("migrations should apply");
     engine
 }
@@ -72,7 +73,7 @@ fn doc(index: usize, tags: &[&str], embedding: &[f32]) -> IndexedDocument {
     }
 }
 
-fn seed_engine(engine: &HybridSqlite, dataset_size: usize) {
+fn seed_engine(engine: &HybridEngine, dataset_size: usize) {
     for index in 0_usize..dataset_size {
         let tags = if index.is_multiple_of(3) {
             ["auth", "routing"]
@@ -90,7 +91,7 @@ fn seed_engine(engine: &HybridSqlite, dataset_size: usize) {
     }
 }
 
-fn run_case(engine: &HybridSqlite, case: &PerfCase) -> usize {
+fn run_case(engine: &HybridEngine, case: &PerfCase) -> usize {
     match case {
         PerfCase::SearchLimited => engine
             .search(&[1.0, 0.0, 0.0, 0.0], TOP_K, Some(CANDIDATE_LIMIT))
@@ -102,7 +103,8 @@ fn run_case(engine: &HybridSqlite, case: &PerfCase) -> usize {
                 query_embedding: vec![1.0, 0.0, 0.0, 0.0],
                 version: Some("15".to_string()),
                 top_k: TOP_K,
-                candidate_limit: Some(CANDIDATE_LIMIT),
+                keyword_candidate_limit: Some(CANDIDATE_LIMIT),
+                vector_candidate_limit: Some(CANDIDATE_LIMIT),
                 keyword_weight: None,
                 vector_weight: None,
                 filters: None,
@@ -115,7 +117,8 @@ fn run_case(engine: &HybridSqlite, case: &PerfCase) -> usize {
                 query_embedding: vec![1.0, 0.0, 0.0, 0.0],
                 version: Some("15".to_string()),
                 top_k: TOP_K,
-                candidate_limit: Some(CANDIDATE_LIMIT),
+                keyword_candidate_limit: Some(CANDIDATE_LIMIT),
+                vector_candidate_limit: Some(CANDIDATE_LIMIT),
                 keyword_weight: None,
                 vector_weight: None,
                 filters: None,
@@ -128,7 +131,8 @@ fn run_case(engine: &HybridSqlite, case: &PerfCase) -> usize {
                 query_embedding: vec![1.0, 0.0, 0.0, 0.0],
                 version: Some("15".to_string()),
                 top_k: TOP_K,
-                candidate_limit: Some(CANDIDATE_LIMIT),
+                keyword_candidate_limit: Some(CANDIDATE_LIMIT),
+                vector_candidate_limit: Some(CANDIDATE_LIMIT),
                 keyword_weight: None,
                 vector_weight: None,
                 filters: Some(HybridQueryFilters {
@@ -141,7 +145,7 @@ fn run_case(engine: &HybridSqlite, case: &PerfCase) -> usize {
     }
 }
 
-fn measure_case(engine: &HybridSqlite, dataset_size: usize, case: PerfCase) -> PerfCaseReport {
+fn measure_case(engine: &HybridEngine, dataset_size: usize, case: PerfCase) -> PerfCaseReport {
     for _ in 0..WARMUP_RUNS {
         let _ = run_case(engine, &case);
     }
@@ -159,7 +163,8 @@ fn measure_case(engine: &HybridSqlite, dataset_size: usize, case: PerfCase) -> P
         query_kind: query_kind(&case).to_string(),
         doc_count: dataset_size,
         result_count,
-        candidate_limit: candidate_limit(&case),
+        keyword_candidate_limit: candidate_limit(&case),
+        vector_candidate_limit: candidate_limit(&case),
         top_k: top_k(&case),
         avg_micros: durations.iter().sum::<u128>() / durations.len() as u128,
         min_micros: *durations.iter().min().expect("durations should exist"),
