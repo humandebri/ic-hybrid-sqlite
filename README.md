@@ -1,36 +1,80 @@
-# ic-hybrid-sqlite
+# ic-hybrid
 
-Standalone Rust library for SQLite-backed hybrid retrieval.
+Internet Computer 向けの hybrid retrieval workspace です。検索本体は `ic-hybrid-engine`、canister runtime adapter は `ic-hybrid-runtime` に分離しています。
 
-## Scope
+現在のベクトル検索は `sqlite-vec` を唯一の実装基盤として使います。文書本文やタグの検索は引き続き SQLite FTS5 を使い、`hybrid_query` では keyword score と vector score を合成します。
 
-This crate is a host-side Rust library only.
+- `ic-hybrid-types`
+  - 境界をまたぐ共有型だけを持つ
+- `ic-hybrid-engine`
+  - SQLite FTS5 + `sqlite-vec` を使う検索 engine
+- `ic-hybrid-runtime`
+  - IC runtime / canister adapter
 
-- It can be built and tested as a normal Rust crate.
-- It is not an ICP canister project.
-- It does not include `icp.yaml`, Candid files, canister entrypoints, or deployment recipes.
-- It does not provide IC lifecycle hooks, stable memory wiring, or canister APIs.
+## 役割分担
 
-If you want to use it from an ICP project, treat it as an internal Rust module or dependency and add a separate canister wrapper around it.
+- `ic-hybrid-types` は request/result/document 型の唯一の定義元です。
+- `ic-hybrid-engine` は document insert、vector search、hybrid query、schema migration を担う主入口です。
+- `ic-hybrid-runtime` は canister entrypoint、runtime SQLite 準備、canister 向け payload 制約と response shaping を担う adapter です。
 
-## Features
+## 公開 API
 
-- SQLite `FTS5(trigram)` keyword search
-- cosine similarity vector reranking
-- weighted keyword/vector fusion
-- section and tag filters
-- explainable match reasons
-- typed insert and read APIs with no crate-level JSON dependency
-- bundled SQLite build via `rusqlite`
+- `ic_hybrid_types`
+  - `HybridQueryFilters`
+  - `HybridQueryRequest`
+  - `HybridSearchResult`
+  - `IndexedDocument`
+  - `VectorSearchResult`
+- `ic_hybrid_engine`
+  - `HybridEngine`
+  - `HybridError`
+  - `Result<T>`
+  - `open` / `open_in_memory` / `migrate` / `clear_documents`
+  - `insert_document` / `insert_documents`
+- `search` / `hybrid_query`
+  - `configure_vector_dimension`
+- `ic_hybrid_runtime`
+  - `HybridRuntime`
+  - canister entrypoints: `reset` / `insert_document` / `insert_documents` / `search` / `hybrid_query`
 
-## API
+`ic_hybrid_runtime::hybrid_query` は `ic_hybrid_engine::HybridEngine::hybrid_query` への薄い委譲です。`HybridRuntime::search` は Rust API として `Vec<VectorSearchResult>` を返し、canister `search` entrypoint だけが `(score, String)` へ整形します。
+
+## API Notes
+
+現在の正式入口は次のとおりです。
+
+- host-side の検索本体は `ic_hybrid_engine::HybridEngine`
+- canister / runtime adapter は `ic_hybrid_runtime::HybridRuntime`
+- 共有境界型は `ic_hybrid_types::*`
+
+整理済みの変更点:
+
+- `ic_hybrid_engine::HybridSqlite` は `ic_hybrid_engine::HybridEngine` に改名
+- `ic_hybrid_engine::HybridSqliteError` は `ic_hybrid_engine::HybridError` に改名
+- `ic_hybrid_runtime::HybridCanisterRuntime` は `ic_hybrid_runtime::HybridRuntime` に改名
+- `ic_hybrid_types::SectionIndexRecord` を削除
+- `ic_hybrid_runtime` の `insert_section` / `insert_sections` を削除
+- `ic_hybrid_runtime::hybrid_query` から section candidate ベースの再ランキングを削除
+
+現在の `ic-hybrid-runtime` crate は canister 専用の runtime / adapter です。host-side の主APIは `ic_hybrid_engine` を使ってください。
+`HybridRuntime` を host-side から直接呼ぶ用途は、再利用 API ではなく runtime 回帰テストやローカル検証を想定しています。
+
+残課題として、名前だけ旧来の文脈を引きずっている箇所があります。
+
+- repo 名と `repository` URL は `ic-hybrid-sqlite` のまま維持
+
+これらのうち、repo 名と `repository` URL は運用資産に触れるため、今回も現状維持にしています。
+
+## 使い分け
+
+engine を直接使う場合:
 
 ```rust
-use ic_hybrid_sqlite::{HybridQueryRequest, HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridEngine, HybridQueryRequest, IndexedDocument};
 
-let mut engine = HybridSqlite::open_in_memory()?;
+let mut engine = HybridEngine::open_in_memory()?;
 engine.migrate()?;
-
+engine.configure_vector_dimension(2)?;
 engine.insert_document(&IndexedDocument {
     title: "middleware auth".to_string(),
     snippet: "keyword and vector match".to_string(),
@@ -47,94 +91,108 @@ let results = engine.hybrid_query(&HybridQueryRequest {
     query_embedding: vec![0.9, 0.1],
     version: Some("15".to_string()),
     top_k: 5,
-    candidate_limit: None,
+    keyword_candidate_limit: None,
+    vector_candidate_limit: None,
     keyword_weight: None,
     vector_weight: None,
     filters: None,
 })?;
 
-let vector_results = engine.search(&[0.9, 0.1], 5, None)?;
 assert_eq!(results[0].title, "middleware auth");
-assert_eq!(vector_results[0].title, "middleware auth");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The crate does not decode or encode JSON for you. If your outer API is JSON-based, decode into your own DTOs and then map into `IndexedDocument` and the query types exposed by this crate.
+runtime adapter を host-side で検証する場合:
 
-## Current Status
+```rust
+use ic_hybrid_runtime::{HybridQueryRequest, HybridRuntime, IndexedDocument};
 
-What is verified in this repository:
+# let dir = tempfile::tempdir()?;
+let runtime = HybridRuntime::new(dir.path().join("runtime.sqlite3"));
+runtime.run_migrations()?;
+runtime.reset(2)?;
+runtime.insert_document(IndexedDocument {
+    title: "middleware auth".to_string(),
+    snippet: "keyword and vector match".to_string(),
+    citation: "https://example.com/routing".to_string(),
+    content: "keyword and vector match".to_string(),
+    version: Some("15".to_string()),
+    section: Some("routing".to_string()),
+    tags: vec!["auth".to_string()],
+    embedding: vec![0.9, 0.1],
+})?;
 
-- `cargo test` passes in this repository.
-- in-memory open, migrate, insert, vector search, hybrid search, filters, weight tuning, and invalid document validation are covered by tests
-- the crate is usable as a local Rust library today
+let results = runtime.hybrid_query(HybridQueryRequest {
+    query_text: "middleware".to_string(),
+    query_embedding: vec![0.9, 0.1],
+    version: Some("15".to_string()),
+    top_k: 5,
+    keyword_candidate_limit: None,
+    vector_candidate_limit: None,
+    keyword_weight: None,
+    vector_weight: None,
+    filters: None,
+})?;
 
-What is not present in this repository:
+assert_eq!(results[0].title, "middleware auth");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
-- ICP local network configuration
-- `icp` CLI project configuration
-- canister deployment manifests
-- Candid interface definitions
-- end-to-end deployment or canister execution tests
+`init` と `insert_documents` の payload size 制約は canister entrypoint 側で適用されます。`HybridRuntime` を Rust から直接呼ぶ場合、この IC message 制約チェックは行いません。`search` の JSON payload 返却も canister entrypoint 側の責務です。
 
-This means the library itself works as a Rust crate, but this repository alone is not enough to deploy and run on ICP.
+`sqlite-vec` の `vec0` table は固定次元なので、明示的に次元を固定したい場合は `HybridEngine::configure_vector_dimension` か `HybridRuntime::reset(dim)` を先に呼んでください。未設定のまま insert する場合は、最初に入れた document の埋め込み次元で自動確定します。
 
-## Notes
+`HybridEngine::configure_vector_dimension` は空の database に対する初期化 API です。document を 1 件でも投入した後は次元変更を拒否します。既存データを消して次元を切り替えたい場合は `HybridRuntime::reset(dim)` か `clear_documents` 後の再初期化を使ってください。
 
-- The crate intentionally excludes IC canister lifecycle and Candid types.
-- Initial schema includes `000_initial.sql` and `001_retrieval_metadata.sql` only.
-- SQLite is bundled through `rusqlite`, which keeps setup simple but increases build-time dependency surface.
-- Embeddings are stored as little-endian `BLOB` values, not JSON text.
-- Tags are normalized into `document_tags` for filtering, while `documents.tags_text` keeps an internal flat text copy only for result shaping.
-- The row-level tag text format is an internal crate detail and is not part of the public contract.
-- The current schema is intentionally breaking; old databases that still depend on `payload_json` are not preserved.
-- `migrate()` treats legacy document schemas as disposable and recreates the managed retrieval tables from scratch.
-- Re-running `migrate()` on the current schema preserves `documents` rows and rebuilds derived search structures only when needed.
+## テスト
 
-## Dependency And Performance Notes
-
-Current direct dependencies are intentionally small:
-
-- `rusqlite`
-
-The expensive dependency is effectively SQLite itself through `rusqlite`. That is also the main source of capability here, so removing it would mean rewriting storage and text search from scratch, which is usually a bad trade.
-
-For performance, the current biggest limits are in implementation strategy rather than dependency count:
-
-- embeddings are stored as binary `BLOB`, which removes parse overhead during reads
-- reranking is done in Rust over loaded candidates, not inside SQLite
-- fallback candidate loading can broaden the working set even for weak queries
-- tag filtering uses the normalized `document_tags` relation rather than scanning row text
-
-If performance becomes the priority, the highest-value next steps are usually:
-
-1. Tighten candidate generation so reranking touches fewer rows.
-2. Add lightweight benchmarks around insert and query paths.
-3. Profile before changing storage formats, because small dependency changes will not materially move query latency.
-
-## Simple Benchmark Workflow
-
-This repository includes a minimal ignored benchmark harness for same-machine before/after comparisons.
-
-Run it with:
+workspace 全体:
 
 ```bash
-cargo test --test performance_regression -- --ignored --nocapture
+cargo test
 ```
 
-The harness measures fixed scenarios against the same seeded dataset:
+engine のみ:
 
-1. limited `search()`
-2. `hybrid_query()` keyword-heavy
-3. `hybrid_query()` keyword miss fallback
-4. `hybrid_query()` with section + tag filters
-
-It runs the same cases for both 1k and 10k document datasets.
-
-The run prints average/min/max timings and also writes JSON output to:
-
-```text
-target/perf/performance_regression.json
+```bash
+cargo test -p ic-hybrid-engine
 ```
 
-Use the JSON output for manual before/after comparisons. At this stage the harness records results but does not fail on regression, because timings are environment-dependent.
+runtime のみ:
+
+```bash
+cargo test -p ic-hybrid-runtime
+```
+
+大量投入では単件 `insert_document` より `insert_documents` を推奨します。batch API は IC の message size 制約に合わせて、Candid 引数全体に対して約 1.9MB の上限を掛けています。
+
+## ICP ローカル smoke
+
+必要なツール:
+
+- `icp`
+- `wasi2ic`
+- `ic-wasm`
+- Rust target `wasm32-wasip1`
+
+基本手順:
+
+```bash
+cargo test
+icp build
+scripts/icp_local_smoke.sh
+```
+
+簡易 benchmark:
+
+```bash
+RUNS=10 DOC_COUNT=100 scripts/icp_local_bench.sh
+```
+
+これは engine 単体 benchmark ではなく、`icp canister call`、ローカル replica、Candid encode/decode を含めた wall-clock の目安です。出力は `smoke-output/` に書かれ、commit 対象にはしません。
+
+補足:
+
+- canister 設定は [icp.yaml](/Users/0xhude/Desktop/work/ic-hybrid-sqlite/icp.yaml)
+- Candid は [ic_hybrid_runtime.did](/Users/0xhude/Desktop/work/ic-hybrid-sqlite/ic_hybrid_runtime.did)
+- repo 名に `sqlite` が残っていますが、公開責務の見せ方としては `engine + runtime + types` の workspace として扱います

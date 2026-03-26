@@ -1,7 +1,7 @@
-use ic_hybrid_sqlite::{HybridQueryFilters, HybridQueryRequest, HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridEngine, HybridQueryFilters, HybridQueryRequest, IndexedDocument};
 
-fn engine() -> HybridSqlite {
-    let mut engine = HybridSqlite::open_in_memory().expect("db should open");
+fn engine() -> HybridEngine {
+    let mut engine = HybridEngine::open_in_memory().expect("db should open");
     engine.migrate().expect("migrations should apply");
     engine
 }
@@ -81,7 +81,13 @@ fn search_respects_top_k_and_normalizes_candidate_limit() {
 fn search_keeps_ranked_candidate_order_after_document_load() {
     let engine = engine();
     engine
-        .insert_document(&doc("first inserted", "lower score", "intro", &["auth"], &[0.6, 0.4]))
+        .insert_document(&doc(
+            "first inserted",
+            "lower score",
+            "intro",
+            &["auth"],
+            &[0.6, 0.4],
+        ))
         .unwrap();
     engine
         .insert_document(&doc(
@@ -129,7 +135,8 @@ fn hybrid_query_combines_keyword_and_vector_scores() {
             query_embedding: vec![0.9, 0.1],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(0.65),
             vector_weight: Some(0.35),
             filters: None,
@@ -184,7 +191,8 @@ fn hybrid_query_filters_by_section_and_all_tags() {
             query_embedding: vec![0.8, 0.2],
             version: Some("15".to_string()),
             top_k: 5,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
             filters: Some(HybridQueryFilters {
@@ -250,7 +258,8 @@ fn weight_extremes_prioritize_expected_score_component() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(1.0),
             vector_weight: Some(0.0),
             filters: None,
@@ -262,7 +271,8 @@ fn weight_extremes_prioritize_expected_score_component() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(0.0),
             vector_weight: Some(1.0),
             filters: None,
@@ -290,7 +300,8 @@ fn empty_query_and_dim_mismatch_are_safe() {
             query_embedding: vec![1.0, 0.0, 0.0],
             version: Some("15".to_string()),
             top_k: 5,
-            candidate_limit: Some(4),
+            keyword_candidate_limit: Some(4),
+            vector_candidate_limit: Some(4),
             keyword_weight: None,
             vector_weight: None,
             filters: None,
@@ -329,7 +340,8 @@ fn keyword_miss_uses_fallback_candidates() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(0.65),
             vector_weight: Some(0.35),
             filters: None,
@@ -339,6 +351,44 @@ fn keyword_miss_uses_fallback_candidates() {
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].title, "semantic winner");
     assert_eq!(results[0].keyword_score, Some(0.0));
+}
+
+#[test]
+fn tag_filters_fill_top_k_when_other_candidate_sources_are_empty() {
+    let engine = engine();
+    engine
+        .insert_document(&doc("auth alpha", "tag only", "routing", &["auth"], &[1.0, 0.0]))
+        .unwrap();
+    engine
+        .insert_document(&doc("auth beta", "tag only", "routing", &["auth"], &[0.5, 0.5]))
+        .unwrap();
+    engine
+        .insert_document(&doc("auth gamma", "tag only", "routing", &["auth"], &[0.0, 1.0]))
+        .unwrap();
+
+    let results = engine
+        .hybrid_query(&HybridQueryRequest {
+            query_text: "(((".to_string(),
+            query_embedding: vec![1.0, 0.0, 0.0],
+            version: Some("15".to_string()),
+            top_k: 3,
+            keyword_candidate_limit: Some(2),
+            vector_candidate_limit: Some(2),
+            keyword_weight: None,
+            vector_weight: None,
+            filters: Some(HybridQueryFilters {
+                section: Some("routing".to_string()),
+                tags: vec!["auth".to_string()],
+            }),
+        })
+        .expect("tag filters should supply enough fallback candidates");
+
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].title, "auth alpha");
+    assert_eq!(results[1].title, "auth beta");
+    assert_eq!(results[2].title, "auth gamma");
+    assert!(results.iter().all(|result| result.keyword_score == Some(0.0)));
+    assert!(results.iter().all(|result| result.vector_score == Some(0.0)));
 }
 
 #[test]
@@ -369,7 +419,8 @@ fn keyword_hit_still_keeps_semantic_only_candidate() {
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(0.65),
             vector_weight: Some(0.35),
             filters: None,
@@ -377,7 +428,11 @@ fn keyword_hit_still_keeps_semantic_only_candidate() {
         .unwrap();
 
     assert_eq!(results.len(), 2);
-    assert!(results.iter().any(|result| result.title == "middleware exact"));
+    assert!(
+        results
+            .iter()
+            .any(|result| result.title == "middleware exact")
+    );
     let semantic_only = results
         .iter()
         .find(|result| result.title == "session guard")
@@ -414,7 +469,8 @@ fn keyword_search_matches_secondary_text_and_tags() {
             query_embedding: vec![0.0, 1.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(1.0),
             vector_weight: Some(0.0),
             filters: None,
@@ -432,7 +488,8 @@ fn keyword_search_matches_secondary_text_and_tags() {
             query_embedding: vec![0.0, 1.0],
             version: Some("15".to_string()),
             top_k: 2,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(1.0),
             vector_weight: Some(0.0),
             filters: None,
@@ -442,5 +499,44 @@ fn keyword_search_matches_secondary_text_and_tags() {
         tag_results
             .iter()
             .any(|result| result.title == "beta" && result.keyword_score.unwrap() > 0.0)
+    );
+}
+
+#[test]
+fn keyword_search_sanitizes_fts_operators_from_user_input() {
+    let engine = engine();
+    engine
+        .insert_document(&doc(
+            "routing auth",
+            "operators should be treated as plain separators",
+            "routing",
+            &["auth"],
+            &[1.0, 0.0],
+        ))
+        .unwrap();
+
+    let results = engine
+        .hybrid_query(&HybridQueryRequest {
+            query_text: "routing:(auth)".to_string(),
+            query_embedding: vec![0.0, 1.0],
+            version: Some("15".to_string()),
+            top_k: 1,
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(1),
+            keyword_weight: Some(1.0),
+            vector_weight: Some(0.0),
+            filters: None,
+        })
+        .expect("sanitized query should not fail");
+
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, "routing auth");
+    assert!(
+        results[0]
+            .match_reasons
+            .as_ref()
+            .expect("match reasons should exist")
+            .iter()
+            .any(|item| item == "keyword:candidate")
     );
 }

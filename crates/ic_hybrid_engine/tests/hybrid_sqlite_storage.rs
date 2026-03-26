@@ -1,4 +1,4 @@
-use ic_hybrid_sqlite::{HybridSqlite, IndexedDocument};
+use ic_hybrid_engine::{HybridEngine, HybridQueryRequest, IndexedDocument};
 use tempfile::NamedTempFile;
 
 fn doc(title: &str, embedding: &[f32]) -> IndexedDocument {
@@ -14,39 +14,40 @@ fn doc(title: &str, embedding: &[f32]) -> IndexedDocument {
     }
 }
 
-fn file_engine() -> (NamedTempFile, HybridSqlite) {
+fn file_engine() -> (NamedTempFile, HybridEngine) {
     let file = NamedTempFile::new().expect("temp db file should exist");
-    let mut engine = HybridSqlite::open(file.path()).expect("db file should open");
+    let mut engine = HybridEngine::open(file.path()).expect("db file should open");
     engine.migrate().expect("migrations should apply");
     (file, engine)
 }
 
 #[test]
-fn persisted_embeddings_are_stored_as_blob_and_round_trip() {
+fn persisted_embeddings_are_stored_in_vec_table_and_round_trip() {
     let (file, engine) = file_engine();
     let embedding = [1.0_f32, 0.25_f32, -3.5_f32];
     engine
-        .insert_document(&doc("blob doc", &embedding))
+        .insert_document(&doc("vec doc", &embedding))
         .expect("document should insert");
 
     let conn = rusqlite::Connection::open(file.path()).expect("db file should reopen");
-    let stored_blob = conn
-        .query_row("SELECT embedding_blob FROM documents LIMIT 1", [], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })
-        .expect("embedding blob should be stored");
-
-    assert_eq!(
-        stored_blob.len(),
-        embedding.len() * std::mem::size_of::<f32>()
-    );
+    let stored_document_id = conn
+        .query_row(
+            "SELECT document_id
+             FROM vec_documents
+             WHERE embedding MATCH ?1
+               AND k = 1",
+            [format!("[{},{},{}]", embedding[0], embedding[1], embedding[2])],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("vec_documents should return the inserted row");
+    assert_eq!(stored_document_id, 1);
 
     let results = engine
         .search(&embedding, 1, Some(1))
         .expect("search should succeed");
     assert_eq!(results.len(), 1);
     assert!(results[0].score > 0.99);
-    assert_eq!(results[0].title, "blob doc");
+    assert_eq!(results[0].title, "vec doc");
 }
 
 #[test]
@@ -109,38 +110,42 @@ fn schema_uses_tags_text_column_name() {
 }
 
 #[test]
-fn invalid_embedding_blob_returns_explicit_error() {
+fn inconsistent_vec_documents_state_returns_explicit_error() {
     let (file, engine) = file_engine();
-    drop(engine);
+    engine
+        .insert_document(&doc("broken", &[1.0, 0.0]))
+        .expect("document should insert");
 
     let conn = rusqlite::Connection::open(file.path()).expect("db file should reopen");
-    conn.execute(
-        "INSERT INTO documents (
-            title, snippet, citation, version, content, embedding_blob, section,
-            tags_text, search_text_primary, search_text_secondary
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        rusqlite::params![
-            "broken",
-            "broken",
-            "memory://broken",
-            "15",
-            "broken",
-            vec![1_u8, 2_u8, 3_u8],
-            "routing",
-            "",
-            "broken routing",
-            "broken",
-        ],
-    )
-    .expect("broken row should insert");
+    conn.execute("DELETE FROM vec_documents WHERE document_id = 1", [])
+        .expect("vector row should be removed");
 
-    let engine = HybridSqlite::open(file.path()).expect("db file should reopen in engine");
+    let mut engine = HybridEngine::open(file.path()).expect("db file should reopen in engine");
     let error = engine
-        .search(&[1.0, 0.0], 5, None)
-        .expect_err("invalid blob should fail");
+        .migrate()
+        .expect_err("missing vec row should be rejected");
     let message = error.to_string();
-    assert!(message.contains("invalid embedding blob"));
-    assert!(message.contains("not divisible by 4"));
+    assert!(message.contains("inconsistent state"));
+    assert!(message.contains("out of sync"));
+}
+
+#[test]
+fn configure_vector_dimension_rejects_populated_database() {
+    let (_file, engine) = file_engine();
+    engine
+        .insert_document(&doc("locked", &[1.0, 0.0]))
+        .expect("document should insert");
+
+    let error = engine
+        .configure_vector_dimension(3)
+        .expect_err("populated database should reject dimension reconfiguration");
+    assert!(error.to_string().contains("cannot reconfigure vector dimension"));
+
+    let results = engine
+        .search(&[1.0, 0.0], 1, Some(1))
+        .expect("existing vector index should remain queryable");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, "locked");
 }
 
 #[test]
@@ -191,7 +196,7 @@ fn migrate_recreates_legacy_schema_destructively() {
     .expect("legacy schema should be created");
     drop(conn);
 
-    let mut engine = HybridSqlite::open(file.path()).expect("db file should open in engine");
+    let mut engine = HybridEngine::open(file.path()).expect("db file should open in engine");
     engine
         .migrate()
         .expect("legacy schema should be reset into current schema");
@@ -204,12 +209,24 @@ fn migrate_recreates_legacy_schema_destructively() {
         .expect("pragma should run")
         .collect::<std::result::Result<Vec<_>, _>>()
         .expect("columns should load");
-    assert!(columns.iter().any(|column| column == "embedding_blob"));
+    assert!(columns.iter().any(|column| column == "tags_text"));
+    assert!(!columns.iter().any(|column| column == "embedding_blob"));
     assert!(columns.iter().any(|column| column == "tags_text"));
     assert!(!columns.iter().any(|column| column == "payload_json"));
 
+    let config_columns = conn
+        .prepare("PRAGMA table_info(engine_config)")
+        .expect("config pragma should prepare")
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("config pragma should run")
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .expect("config columns should load");
+    assert_eq!(config_columns, vec!["key".to_string(), "value".to_string()]);
+
     let count = conn
-        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get::<_, i64>(0))
+        .query_row("SELECT COUNT(*) FROM documents", [], |row| {
+            row.get::<_, i64>(0)
+        })
         .expect("count should load");
     assert_eq!(count, 0);
 }
@@ -235,12 +252,13 @@ fn rerun_migrate_preserves_current_documents_and_searchability() {
         .expect("rerunning migrate should preserve current schema");
 
     let results = engine
-        .hybrid_query(&ic_hybrid_sqlite::HybridQueryRequest {
+        .hybrid_query(&HybridQueryRequest {
             query_text: "searchable".to_string(),
             query_embedding: vec![1.0, 0.0],
             version: Some("15".to_string()),
             top_k: 5,
-            candidate_limit: Some(8),
+            keyword_candidate_limit: Some(8),
+            vector_candidate_limit: Some(8),
             keyword_weight: Some(1.0),
             vector_weight: Some(0.0),
             filters: None,

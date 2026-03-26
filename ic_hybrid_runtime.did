@@ -1,0 +1,48 @@
+type HybridQueryFilters = record {
+  section : opt text;
+  tags : vec text;
+};
+
+type HybridQueryRequest = record {
+  query_text : text;
+  query_embedding : vec float32;
+  version : opt text;
+  top_k : nat32;
+  keyword_candidate_limit : opt nat32;
+  vector_candidate_limit : opt nat32;
+  keyword_weight : opt float32;
+  vector_weight : opt float32;
+  filters : opt HybridQueryFilters;
+};
+
+type HybridSearchResult = record {
+  title : text;
+  snippet : text;
+  citation : text;
+  version : opt text;
+  score : float32;
+  keyword_score : opt float32;
+  vector_score : opt float32;
+  section : opt text;
+  tags : opt vec text;
+  match_reasons : opt vec text;
+};
+
+type IndexedDocument = record {
+  title : text;
+  snippet : text;
+  citation : text;
+  content : text;
+  version : opt text;
+  section : opt text;
+  tags : vec text;
+  embedding : vec float32;
+};
+
+service : (vec IndexedDocument) -> {
+  reset : (nat32) -> ();
+  insert_document : (IndexedDocument) -> ();
+  insert_documents : (vec IndexedDocument) -> ();
+  search : (vec float32) -> (vec record { float32; text }) query;
+  hybrid_query : (HybridQueryRequest) -> (vec HybridSearchResult) query;
+}

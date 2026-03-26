@@ -1,15 +1,7 @@
-[package]
-name = "ic-hybrid-sqlite"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-description = "SQLite-backed hybrid retrieval library with FTS5 trigram search and vector reranking."
-repository = "https://github.com/ICME-Lab/ic-hybrid-sqlite"
-
-[dependencies]
-rusqlite = { version = "0.37.0", features = ["bundled"] }
-
-[dev-dependencies]
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
-tempfile = "3.23.0"
+[workspace]
+members = [
+    "crates/ic_hybrid_types",
+    "crates/ic_hybrid_engine",
+    "crates/ic_hybrid_runtime",
+]
+resolver = "2"

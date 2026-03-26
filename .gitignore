@@ -1,1 +1,9 @@
-/target
+target/
+**/target/
+.icp/cache/
+.icp/data/
+.icp/network/
+*.sqlite3
+*.sqlite3-journal
+tmp/
+smoke-output/

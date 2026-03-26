@@ -1,0 +1,11 @@
+[package]
+name = "ic-hybrid-types"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Shared public wire types for the ic-hybrid workspace."
+repository = "https://github.com/ICME-Lab/ic-hybrid-sqlite"
+
+[dependencies]
+candid = "0.10.20"
+serde = { version = "1.0.228", features = ["derive"] }
