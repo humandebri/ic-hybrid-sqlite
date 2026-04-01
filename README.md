@@ -67,7 +67,8 @@ let results = engine.hybrid_query(&HybridQueryRequest {
 })?;
 
 assert_eq!(results[0].document.title, "middleware auth");
-engine.validate_consistency()?;
+let report = engine.consistency_report()?;
+assert!(report.is_consistent);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -118,7 +119,7 @@ assert_eq!(results[0].document.title, "middleware auth");
 - `top_k = 0` は常に空結果です。
 - `candidate_limit = 0` はその candidate source を無効化します。
 - empty query + filter only の `hybrid_query` は fallback candidate を使って filter 一致 document を返します。
-- query embedding の次元不一致では vector candidate source は空になります。
+- insert 時の embedding 次元不一致は error で、query 時の次元不一致は vector candidate source が空になります。
 - `search` で次元不一致が起きた場合は空結果です。
 - `hybrid_query` では vector candidate が空でも、keyword candidate / fallback candidate があれば結果を返します。
 
@@ -139,7 +140,7 @@ assert_eq!(results[0].document.title, "middleware auth");
 - batch は部分成功しません。失敗時は document index を含む error を返します。
 - `HybridEngine::configure_vector_dimension` は空 database に対する初期化 API です。
 - migration 後は consistency check が走ります。
-- `HybridEngine::validate_consistency()` を直接呼んで state を検査できます。
+- `HybridEngine::consistency_report()` で state を観測し、`validate_consistency()` で error 化できます。
 
 ## 規模感
 

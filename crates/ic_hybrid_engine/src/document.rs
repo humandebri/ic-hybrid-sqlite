@@ -47,7 +47,7 @@ pub(crate) fn insert_indexed_documents(
     for (index, document) in documents.iter().enumerate() {
         insert_indexed_document_in_tx(&tx, document).map_err(|error| HybridError::BatchInsert {
             index,
-            reason: error.to_string(),
+            source: Box::new(error),
         })?;
     }
     tx.commit()?;

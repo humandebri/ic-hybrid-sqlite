@@ -6,7 +6,8 @@
 //! - vector-only retrieval via [`HybridEngine::search`]
 //! - keyword + vector hybrid retrieval via [`HybridEngine::hybrid_query`]
 //! - destructive legacy schema replacement via [`HybridEngine::migrate`]
-//! - state validation via [`HybridEngine::validate_consistency`]
+//! - state validation via [`HybridEngine::validate_consistency`] and
+//!   [`HybridEngine::consistency_report`]
 //!
 //! It intentionally excludes IC canister lifecycle, Candid service plumbing,
 //! request shaping, embedding generation, chunking, HTTP, queues, auth, and
@@ -45,6 +46,7 @@
 //! })?;
 //!
 //! assert_eq!(results[0].document.title, "middleware auth");
+//! assert!(engine.consistency_report()?.is_consistent);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -70,7 +72,7 @@ mod types;
 mod vector_index;
 mod vector_search;
 
-pub use crate::types::{HybridError, Result};
+pub use crate::types::{ConsistencyIssue, ConsistencyReport, HybridError, Result};
 pub use ic_hybrid_types::{
     HybridQueryFilters, HybridQueryRequest, HybridScoreBreakdown, HybridSearchResult,
     IndexedDocument, ScoringPolicy, SearchDocument, VectorSearchResult,
@@ -107,6 +109,10 @@ impl HybridEngine {
 
     pub fn validate_consistency(&self) -> Result<()> {
         vector_index::validate_consistency(&self.conn)
+    }
+
+    pub fn consistency_report(&self) -> Result<ConsistencyReport> {
+        vector_index::consistency_report(&self.conn)
     }
 
     // Where: crates/ic_hybrid_engine/src/lib.rs

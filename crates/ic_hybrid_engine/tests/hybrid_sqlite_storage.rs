@@ -1,4 +1,6 @@
-use ic_hybrid_engine::{HybridEngine, HybridQueryRequest, IndexedDocument};
+use ic_hybrid_engine::{
+    ConsistencyIssue, HybridEngine, HybridError, HybridQueryRequest, IndexedDocument,
+};
 use tempfile::NamedTempFile;
 
 fn doc(title: &str, embedding: &[f32]) -> IndexedDocument {
@@ -127,9 +129,14 @@ fn inconsistent_vec_documents_state_returns_explicit_error() {
     let error = engine
         .migrate()
         .expect_err("missing vec row should be rejected");
-    let message = error.to_string();
-    assert!(message.contains("inconsistent state"));
-    assert!(message.contains("out of sync"));
+    assert!(matches!(
+        error,
+        HybridError::InconsistentState {
+            issue: ConsistencyIssue::UnexpectedEmptyVectorTable {
+                configured_dimension: 2
+            }
+        }
+    ));
 }
 
 #[test]
@@ -236,6 +243,11 @@ fn migrate_recreates_legacy_schema_destructively() {
         })
         .expect("count should load");
     assert_eq!(count, 0);
+
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+    assert!(report.is_consistent);
 }
 
 #[test]
@@ -276,4 +288,200 @@ fn rerun_migrate_preserves_current_documents_and_searchability() {
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].document.title, "middleware auth");
     assert!(results[0].breakdown.keyword_score > 0.0);
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+    assert!(report.is_consistent);
+}
+
+#[test]
+fn consistency_report_is_consistent_for_empty_database() {
+    let (_file, engine) = file_engine();
+
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+
+    assert!(report.is_consistent);
+    assert_eq!(report.document_count, 0);
+    assert_eq!(report.vector_count, 0);
+    assert_eq!(report.configured_dimension, None);
+    assert!(!report.vector_table_exists);
+    assert_eq!(report.issue, None);
+}
+
+#[test]
+fn consistency_report_detects_missing_vector_table() {
+    let (file, engine) = file_engine();
+    engine
+        .configure_vector_dimension(2)
+        .expect("vector dimension should configure");
+
+    let conn = rusqlite::Connection::open(file.path()).expect("db file should reopen");
+    conn.execute("DROP TABLE vec_documents", [])
+        .expect("vector table should drop");
+
+    let engine = HybridEngine::open(file.path()).expect("db file should reopen in engine");
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+
+    assert!(!report.is_consistent);
+    assert_eq!(report.issue, Some(ConsistencyIssue::MissingVectorTable));
+}
+
+#[test]
+fn consistency_report_detects_missing_vector_index_state() {
+    let (file, engine) = file_engine();
+    engine
+        .insert_document(&doc("broken", &[1.0, 0.0]))
+        .expect("document should insert");
+
+    let conn = rusqlite::Connection::open(file.path()).expect("db file should reopen");
+    conn.execute("DROP TABLE vec_documents", [])
+        .expect("vector table should drop");
+    conn.execute(
+        "DELETE FROM engine_config WHERE key = 'vector_dimension'",
+        [],
+    )
+    .expect("config row should delete");
+
+    let engine = HybridEngine::open(file.path()).expect("db file should reopen in engine");
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+
+    assert!(!report.is_consistent);
+    assert_eq!(
+        report.issue,
+        Some(ConsistencyIssue::MissingVectorIndexState)
+    );
+    let error = engine
+        .validate_consistency()
+        .expect_err("validate_consistency should fail");
+    assert!(matches!(
+        error,
+        HybridError::InconsistentState {
+            issue: ConsistencyIssue::MissingVectorIndexState
+        }
+    ));
+    assert!(
+        error
+            .to_string()
+            .contains("both vec_documents and the configured vector dimension are missing")
+    );
+}
+
+#[test]
+fn consistency_report_detects_missing_configured_dimension() {
+    let (file, engine) = file_engine();
+    engine
+        .configure_vector_dimension(2)
+        .expect("vector dimension should configure");
+
+    let conn = rusqlite::Connection::open(file.path()).expect("db file should reopen");
+    conn.execute(
+        "DELETE FROM engine_config WHERE key = 'vector_dimension'",
+        [],
+    )
+    .expect("config row should delete");
+
+    let engine = HybridEngine::open(file.path()).expect("db file should reopen in engine");
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+
+    assert!(!report.is_consistent);
+    assert_eq!(
+        report.issue,
+        Some(ConsistencyIssue::MissingConfiguredDimension)
+    );
+}
+
+#[test]
+fn consistency_report_detects_invalid_config_value() {
+    let (file, engine) = file_engine();
+    engine
+        .configure_vector_dimension(2)
+        .expect("vector dimension should configure");
+
+    let conn = rusqlite::Connection::open(file.path()).expect("db file should reopen");
+    conn.execute(
+        "UPDATE engine_config SET value = 'bad-dimension' WHERE key = 'vector_dimension'",
+        [],
+    )
+    .expect("config row should update");
+
+    let engine = HybridEngine::open(file.path()).expect("db file should reopen in engine");
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+
+    assert!(!report.is_consistent);
+    assert_eq!(
+        report.issue,
+        Some(ConsistencyIssue::InvalidConfiguredDimension {
+            raw: "bad-dimension".to_string(),
+        })
+    );
+}
+
+#[test]
+fn consistency_report_detects_document_vector_count_mismatch() {
+    let (file, engine) = file_engine();
+    engine
+        .insert_document(&doc("broken", &[1.0, 0.0]))
+        .expect("document should insert");
+    engine
+        .insert_document(&doc("still-present", &[0.0, 1.0]))
+        .expect("document should insert");
+
+    let conn = rusqlite::Connection::open(file.path()).expect("db file should reopen");
+    conn.execute("DELETE FROM vec_documents WHERE document_id = 1", [])
+        .expect("vector row should be removed");
+
+    let engine = HybridEngine::open(file.path()).expect("db file should reopen in engine");
+    let report = engine
+        .consistency_report()
+        .expect("consistency report should succeed");
+
+    assert!(!report.is_consistent);
+    assert_eq!(
+        report.issue,
+        Some(ConsistencyIssue::DocumentVectorCountMismatch {
+            document_count: 2,
+            vector_count: 1,
+        })
+    );
+}
+
+#[test]
+fn batch_insert_retains_index_and_source_error() {
+    let (_file, mut engine) = file_engine();
+    let error = engine
+        .insert_documents(&[
+            doc("valid", &[1.0, 0.0]),
+            IndexedDocument {
+                title: "".to_string(),
+                snippet: "invalid".to_string(),
+                citation: "https://example.com/invalid".to_string(),
+                content: "invalid".to_string(),
+                version: Some("15".to_string()),
+                section: Some("routing".to_string()),
+                tags: vec!["auth".to_string()],
+                embedding: vec![1.0, 0.0],
+            },
+        ])
+        .expect_err("batch insert should fail");
+
+    match error {
+        HybridError::BatchInsert { index, source } => {
+            assert_eq!(index, 1);
+            assert!(matches!(
+                *source,
+                HybridError::InvalidDocument { reason } if reason == "title must not be empty"
+            ));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
 }
