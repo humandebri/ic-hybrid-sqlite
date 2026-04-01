@@ -36,7 +36,10 @@ fn persisted_embeddings_are_stored_in_vec_table_and_round_trip() {
              FROM vec_documents
              WHERE embedding MATCH ?1
                AND k = 1",
-            [format!("[{},{},{}]", embedding[0], embedding[1], embedding[2])],
+            [format!(
+                "[{},{},{}]",
+                embedding[0], embedding[1], embedding[2]
+            )],
             |row| row.get::<_, i64>(0),
         )
         .expect("vec_documents should return the inserted row");
@@ -47,7 +50,7 @@ fn persisted_embeddings_are_stored_in_vec_table_and_round_trip() {
         .expect("search should succeed");
     assert_eq!(results.len(), 1);
     assert!(results[0].score > 0.99);
-    assert_eq!(results[0].title, "vec doc");
+    assert_eq!(results[0].document.title, "vec doc");
 }
 
 #[test]
@@ -75,7 +78,7 @@ fn normalized_tags_round_trip_through_search_results() {
         .expect("search should succeed");
     assert_eq!(results.len(), 1);
     assert_eq!(
-        results[0].tags,
+        results[0].document.tags,
         vec!["auth".to_string(), "routing".to_string()]
     );
 }
@@ -139,13 +142,17 @@ fn configure_vector_dimension_rejects_populated_database() {
     let error = engine
         .configure_vector_dimension(3)
         .expect_err("populated database should reject dimension reconfiguration");
-    assert!(error.to_string().contains("cannot reconfigure vector dimension"));
+    assert!(
+        error
+            .to_string()
+            .contains("cannot reconfigure vector dimension")
+    );
 
     let results = engine
         .search(&[1.0, 0.0], 1, Some(1))
         .expect("existing vector index should remain queryable");
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].title, "locked");
+    assert_eq!(results[0].document.title, "locked");
 }
 
 #[test]
@@ -261,11 +268,12 @@ fn rerun_migrate_preserves_current_documents_and_searchability() {
             vector_candidate_limit: Some(8),
             keyword_weight: Some(1.0),
             vector_weight: Some(0.0),
+            scoring_policy: None,
             filters: None,
         })
         .expect("search should still work after rerun");
 
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].title, "middleware auth");
-    assert!(results[0].keyword_score.unwrap() > 0.0);
+    assert_eq!(results[0].document.title, "middleware auth");
+    assert!(results[0].breakdown.keyword_score > 0.0);
 }

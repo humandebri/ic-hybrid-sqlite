@@ -7,9 +7,11 @@ use rusqlite::ffi::{SQLITE_OK, sqlite3, sqlite3_api_routines, sqlite3_auto_exten
 
 use crate::types::{HybridError, Result};
 
-type ExtensionEntryPoint =
-    unsafe extern "C" fn(*mut sqlite3, *mut *mut std::os::raw::c_char, *const sqlite3_api_routines)
-        -> std::os::raw::c_int;
+type ExtensionEntryPoint = unsafe extern "C" fn(
+    *mut sqlite3,
+    *mut *mut std::os::raw::c_char,
+    *const sqlite3_api_routines,
+) -> std::os::raw::c_int;
 
 static REGISTRATION: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 

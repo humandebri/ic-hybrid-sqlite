@@ -12,6 +12,7 @@ pub enum HybridError {
     InvalidDocument { reason: String },
     InvalidVector { reason: String },
     InconsistentState { reason: String },
+    BatchInsert { index: usize, reason: String },
 }
 
 impl fmt::Display for HybridError {
@@ -22,6 +23,12 @@ impl fmt::Display for HybridError {
             Self::InvalidDocument { reason } => write!(formatter, "invalid document: {reason}"),
             Self::InvalidVector { reason } => write!(formatter, "invalid vector: {reason}"),
             Self::InconsistentState { reason } => write!(formatter, "inconsistent state: {reason}"),
+            Self::BatchInsert { index, reason } => {
+                write!(
+                    formatter,
+                    "batch insert failed at document index {index}: {reason}"
+                )
+            }
         }
     }
 }
@@ -33,7 +40,8 @@ impl Error for HybridError {
             Self::SqliteVec { .. }
             | Self::InvalidDocument { .. }
             | Self::InvalidVector { .. }
-            | Self::InconsistentState { .. } => None,
+            | Self::InconsistentState { .. }
+            | Self::BatchInsert { .. } => None,
         }
     }
 }

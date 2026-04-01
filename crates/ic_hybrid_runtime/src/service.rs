@@ -43,7 +43,9 @@ impl HybridRuntime {
 
     pub fn reset(&self, dim: u32) -> Result<(), String> {
         self.with_engine(|engine| {
-            engine.clear_documents().map_err(|error| error.to_string())?;
+            engine
+                .clear_documents()
+                .map_err(|error| error.to_string())?;
             if dim > 0 {
                 engine
                     .configure_vector_dimension(dim)

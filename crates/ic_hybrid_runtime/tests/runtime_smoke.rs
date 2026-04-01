@@ -32,8 +32,8 @@ fn search_returns_vector_results() {
         .expect("search should succeed");
 
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].title, "routing");
-    assert_eq!(results[0].section.as_deref(), Some("routing"));
+    assert_eq!(results[0].document.title, "routing");
+    assert_eq!(results[0].document.section.as_deref(), Some("routing"));
 }
 
 #[test]
@@ -56,16 +56,15 @@ fn hybrid_query_returns_expected_document_without_section_candidates() {
             vector_candidate_limit: Some(8),
             keyword_weight: None,
             vector_weight: None,
+            scoring_policy: None,
             filters: None,
         })
         .expect("query should succeed");
 
-    assert_eq!(results[0].title, "routing auth");
+    assert_eq!(results[0].document.title, "routing auth");
     assert!(
         results[0]
             .match_reasons
-            .as_ref()
-            .expect("match reasons should exist")
             .iter()
             .any(|item| item == "keyword:candidate")
     );

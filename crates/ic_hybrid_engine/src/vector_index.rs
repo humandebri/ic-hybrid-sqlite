@@ -19,9 +19,7 @@ pub(crate) fn ensure_dimension(conn: &Connection, dimension: usize) -> Result<()
     match configured_dimension(conn)? {
         Some(current) if current == dimension => Ok(()),
         Some(current) => Err(HybridError::InvalidVector {
-            reason: format!(
-                "embedding dimension mismatch: expected {current}, got {dimension}"
-            ),
+            reason: format!("embedding dimension mismatch: expected {current}, got {dimension}"),
         }),
         None => {
             create_vector_table(conn, dimension)?;
@@ -44,7 +42,10 @@ pub(crate) fn configure_dimension(conn: &Connection, dimension: usize) -> Result
     }
     drop_vector_table(conn)?;
     create_vector_table(conn, dimension)?;
-    conn.execute("DELETE FROM engine_config WHERE key = ?1", [VECTOR_DIMENSION_KEY])?;
+    conn.execute(
+        "DELETE FROM engine_config WHERE key = ?1",
+        [VECTOR_DIMENSION_KEY],
+    )?;
     conn.execute(
         "INSERT INTO engine_config(key, value) VALUES (?1, ?2)",
         params![VECTOR_DIMENSION_KEY, dimension.to_string()],
@@ -55,7 +56,10 @@ pub(crate) fn configure_dimension(conn: &Connection, dimension: usize) -> Result
 pub(crate) fn clear(conn: &Connection) -> Result<()> {
     drop_vector_table(conn)?;
     if table_exists(conn, "engine_config")? {
-        conn.execute("DELETE FROM engine_config WHERE key = ?1", [VECTOR_DIMENSION_KEY])?;
+        conn.execute(
+            "DELETE FROM engine_config WHERE key = ?1",
+            [VECTOR_DIMENSION_KEY],
+        )?;
     }
     Ok(())
 }
@@ -120,9 +124,10 @@ pub(crate) fn configured_dimension(conn: &Connection) -> Result<Option<usize>> {
         .optional()?;
     value
         .map(|raw| {
-            raw.parse::<usize>().map_err(|error| HybridError::InconsistentState {
-                reason: format!("invalid vector dimension config `{raw}`: {error}"),
-            })
+            raw.parse::<usize>()
+                .map_err(|error| HybridError::InconsistentState {
+                    reason: format!("invalid vector dimension config `{raw}`: {error}"),
+                })
         })
         .transpose()
 }

@@ -69,7 +69,7 @@ fn seeded_randomized_operation_sequences_do_not_break_invariants() {
                         .expect("search should succeed");
                     for result in results {
                         assert!(result.score.is_finite());
-                        assert!(!result.title.is_empty());
+                        assert!(!result.document.title.is_empty());
                     }
                 }
                 2 => {
@@ -87,12 +87,13 @@ fn seeded_randomized_operation_sequences_do_not_break_invariants() {
                             vector_candidate_limit: Some(rng.random_range(1_u32..12)),
                             keyword_weight: Some(rng.random_range(0.0_f32..1.0_f32)),
                             vector_weight: Some(rng.random_range(0.0_f32..1.0_f32)),
+                            scoring_policy: None,
                             filters: None,
                         })
                         .expect("hybrid_query should succeed");
                     for result in results {
                         assert!(result.score.is_finite());
-                        assert!(!result.citation.is_empty());
+                        assert!(!result.document.citation.is_empty());
                     }
                 }
                 3 => {

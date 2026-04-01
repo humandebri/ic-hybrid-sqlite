@@ -1,6 +1,7 @@
 use candid::{Decode, Encode};
 use ic_hybrid_types::{
-    HybridQueryFilters, HybridQueryRequest, HybridSearchResult, IndexedDocument,
+    HybridQueryFilters, HybridQueryRequest, HybridScoreBreakdown, HybridSearchResult,
+    IndexedDocument, ScoringPolicy, SearchDocument,
 };
 
 #[test]
@@ -14,6 +15,7 @@ fn request_round_trip_uses_candid_record_shape() {
         vector_candidate_limit: Some(24),
         keyword_weight: Some(0.6),
         vector_weight: Some(0.4),
+        scoring_policy: Some(ScoringPolicy::WeightedSumFusion),
         filters: Some(HybridQueryFilters {
             section: Some("routing".to_string()),
             tags: vec!["auth".to_string()],
@@ -23,6 +25,10 @@ fn request_round_trip_uses_candid_record_shape() {
     let decoded = Decode!(&encoded, HybridQueryRequest).expect("decode should succeed");
     assert_eq!(decoded.keyword_candidate_limit, Some(16));
     assert_eq!(decoded.vector_candidate_limit, Some(24));
+    assert_eq!(
+        decoded.scoring_policy,
+        Some(ScoringPolicy::WeightedSumFusion)
+    );
     assert_eq!(
         decoded
             .filters
@@ -54,28 +60,30 @@ fn request_old_shape_still_decodes() {
     assert!(decoded.filters.is_none());
     assert!(decoded.keyword_candidate_limit.is_none());
     assert!(decoded.vector_candidate_limit.is_none());
+    assert!(decoded.scoring_policy.is_none());
 }
 
 #[test]
-fn result_round_trip_keeps_optional_scores() {
+fn result_round_trip_keeps_structured_scores() {
     let encoded = Encode!(&HybridSearchResult {
-        title: "Auth".to_string(),
-        snippet: "snippet".to_string(),
-        citation: "https://example.com".to_string(),
-        version: Some("15".to_string()),
+        document: SearchDocument {
+            title: "Auth".to_string(),
+            snippet: "snippet".to_string(),
+            citation: "https://example.com".to_string(),
+            version: Some("15".to_string()),
+            section: Some("routing".to_string()),
+            tags: vec!["auth".to_string()],
+        },
         score: 0.7,
-        keyword_score: Some(0.4),
-        vector_score: Some(0.3),
-        section: Some("routing".to_string()),
-        tags: Some(vec!["auth".to_string()]),
-        match_reasons: Some(vec!["keyword:candidate".to_string()]),
+        breakdown: HybridScoreBreakdown {
+            keyword_score: 0.4,
+            vector_score: 0.3,
+        },
+        match_reasons: vec!["keyword:candidate".to_string()],
     })
     .expect("encode should succeed");
     let decoded = Decode!(&encoded, HybridSearchResult).expect("decode should succeed");
-    assert_eq!(
-        decoded.tags.expect("tags should exist"),
-        vec!["auth".to_string()]
-    );
+    assert_eq!(decoded.document.tags, vec!["auth".to_string()]);
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::{
     types::{HybridError, Result},
     vector_index,
 };
-use ic_hybrid_types::{HybridQueryFilters, IndexedDocument, VectorSearchResult};
+use ic_hybrid_types::{HybridQueryFilters, IndexedDocument, SearchDocument, VectorSearchResult};
 
 const TAG_SEPARATOR: char = '\u{1f}';
 
@@ -25,10 +25,7 @@ pub(crate) struct DocumentRow {
     pub(crate) tags: Vec<String>,
 }
 
-pub(crate) fn insert_indexed_document(
-    conn: &Connection,
-    document: &IndexedDocument,
-) -> Result<()> {
+pub(crate) fn insert_indexed_document(conn: &Connection, document: &IndexedDocument) -> Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
     match insert_indexed_document_in_tx(conn, document) {
         Ok(()) => {
@@ -47,8 +44,11 @@ pub(crate) fn insert_indexed_documents(
     documents: &[IndexedDocument],
 ) -> Result<()> {
     let tx = conn.transaction()?;
-    for document in documents {
-        insert_indexed_document_in_tx(&tx, document)?;
+    for (index, document) in documents.iter().enumerate() {
+        insert_indexed_document_in_tx(&tx, document).map_err(|error| HybridError::BatchInsert {
+            index,
+            reason: error.to_string(),
+        })?;
     }
     tx.commit()?;
     Ok(())
@@ -113,12 +113,15 @@ pub(crate) fn document_matches_filters(
     })
 }
 
-pub(crate) fn map_vector_search_result(
-    document: DocumentRow,
-    score: f32,
-) -> VectorSearchResult {
+pub(crate) fn map_vector_search_result(document: DocumentRow, score: f32) -> VectorSearchResult {
     VectorSearchResult {
+        document: map_search_document(document),
         score,
+    }
+}
+
+pub(crate) fn map_search_document(document: DocumentRow) -> SearchDocument {
+    SearchDocument {
         title: document.title,
         snippet: document.snippet,
         citation: document.citation,
@@ -157,7 +160,12 @@ fn insert_indexed_document_in_tx(conn: &Connection, document: &IndexedDocument) 
     conn.execute(
         "INSERT INTO documents_fts(rowid, primary_text, secondary_text, tags_text)
          VALUES (?1, ?2, ?3, ?4)",
-        params![row_id, primary_text, secondary_text, normalized_tags.join(" ")],
+        params![
+            row_id,
+            primary_text,
+            secondary_text,
+            normalized_tags.join(" ")
+        ],
     )?;
     vector_index::insert_embedding(conn, row_id, &document.embedding)?;
     Ok(())
