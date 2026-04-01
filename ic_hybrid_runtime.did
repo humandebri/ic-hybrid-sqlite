@@ -12,20 +12,35 @@ type HybridQueryRequest = record {
   vector_candidate_limit : opt nat32;
   keyword_weight : opt float32;
   vector_weight : opt float32;
+  scoring_policy : opt ScoringPolicy;
   filters : opt HybridQueryFilters;
 };
 
-type HybridSearchResult = record {
+type ScoringPolicy = variant {
+  DefaultFusion;
+  RrfFusion;
+  WeightedSumFusion;
+};
+
+type SearchDocument = record {
   title : text;
   snippet : text;
   citation : text;
   version : opt text;
-  score : float32;
-  keyword_score : opt float32;
-  vector_score : opt float32;
   section : opt text;
-  tags : opt vec text;
-  match_reasons : opt vec text;
+  tags : vec text;
+};
+
+type HybridScoreBreakdown = record {
+  keyword_score : float32;
+  vector_score : float32;
+};
+
+type HybridSearchResult = record {
+  document : SearchDocument;
+  score : float32;
+  breakdown : HybridScoreBreakdown;
+  match_reasons : vec text;
 };
 
 type IndexedDocument = record {

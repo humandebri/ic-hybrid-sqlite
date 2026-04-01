@@ -6,12 +6,12 @@ use serde_json::json;
 
 pub fn search_payload(result: &VectorSearchResult) -> String {
     json!({
-        "title": result.title,
-        "snippet": result.snippet,
-        "citation": result.citation,
-        "version": result.version,
-        "section": result.section,
-        "tags": result.tags,
+        "title": result.document.title,
+        "snippet": result.document.snippet,
+        "citation": result.document.citation,
+        "version": result.document.version,
+        "section": result.document.section,
+        "tags": result.document.tags,
     })
     .to_string()
 }

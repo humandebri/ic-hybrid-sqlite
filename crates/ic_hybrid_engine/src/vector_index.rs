@@ -3,7 +3,7 @@
 // Why: Keep vec0-specific SQL and dimensional invariants out of document/query code.
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::types::{HybridError, Result};
+use crate::types::{ConsistencyIssue, ConsistencyReport, HybridError, Result};
 
 const VECTOR_TABLE: &str = "vec_documents";
 const VECTOR_DIMENSION_KEY: &str = "vector_dimension";
@@ -19,9 +19,7 @@ pub(crate) fn ensure_dimension(conn: &Connection, dimension: usize) -> Result<()
     match configured_dimension(conn)? {
         Some(current) if current == dimension => Ok(()),
         Some(current) => Err(HybridError::InvalidVector {
-            reason: format!(
-                "embedding dimension mismatch: expected {current}, got {dimension}"
-            ),
+            reason: format!("embedding dimension mismatch: expected {current}, got {dimension}"),
         }),
         None => {
             create_vector_table(conn, dimension)?;
@@ -44,7 +42,10 @@ pub(crate) fn configure_dimension(conn: &Connection, dimension: usize) -> Result
     }
     drop_vector_table(conn)?;
     create_vector_table(conn, dimension)?;
-    conn.execute("DELETE FROM engine_config WHERE key = ?1", [VECTOR_DIMENSION_KEY])?;
+    conn.execute(
+        "DELETE FROM engine_config WHERE key = ?1",
+        [VECTOR_DIMENSION_KEY],
+    )?;
     conn.execute(
         "INSERT INTO engine_config(key, value) VALUES (?1, ?2)",
         params![VECTOR_DIMENSION_KEY, dimension.to_string()],
@@ -55,7 +56,10 @@ pub(crate) fn configure_dimension(conn: &Connection, dimension: usize) -> Result
 pub(crate) fn clear(conn: &Connection) -> Result<()> {
     drop_vector_table(conn)?;
     if table_exists(conn, "engine_config")? {
-        conn.execute("DELETE FROM engine_config WHERE key = ?1", [VECTOR_DIMENSION_KEY])?;
+        conn.execute(
+            "DELETE FROM engine_config WHERE key = ?1",
+            [VECTOR_DIMENSION_KEY],
+        )?;
     }
     Ok(())
 }
@@ -111,57 +115,102 @@ pub(crate) fn search(
 }
 
 pub(crate) fn configured_dimension(conn: &Connection) -> Result<Option<usize>> {
-    let value = conn
-        .query_row(
-            "SELECT value FROM engine_config WHERE key = ?1",
-            [VECTOR_DIMENSION_KEY],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    value
+    raw_configured_dimension(conn)?
         .map(|raw| {
-            raw.parse::<usize>().map_err(|error| HybridError::InconsistentState {
-                reason: format!("invalid vector dimension config `{raw}`: {error}"),
-            })
+            raw.parse::<usize>()
+                .map_err(|_| HybridError::InconsistentState {
+                    issue: ConsistencyIssue::InvalidConfiguredDimension { raw },
+                })
         })
         .transpose()
 }
 
-pub(crate) fn validate_consistency(conn: &Connection) -> Result<()> {
+pub(crate) fn consistency_report(conn: &Connection) -> Result<ConsistencyReport> {
     let document_count = row_count(conn, "documents")?;
-    let configured_dimension = configured_dimension(conn)?;
     let table_exists = table_exists(conn, VECTOR_TABLE)?;
+    let vector_count = if table_exists {
+        row_count(conn, VECTOR_TABLE)?
+    } else {
+        0
+    };
+    let raw_dimension = raw_configured_dimension(conn)?;
+    let configured_dimension = raw_dimension
+        .as_deref()
+        .map(str::parse::<usize>)
+        .transpose()
+        .ok()
+        .flatten();
 
-    if document_count == 0 {
-        if configured_dimension.is_none() && !table_exists {
-            return Ok(());
-        }
-        if configured_dimension.is_some() && table_exists && row_count(conn, VECTOR_TABLE)? == 0 {
-            return Ok(());
+    if let Some(raw) = raw_dimension {
+        if raw.parse::<usize>().is_err() {
+            return Ok(ConsistencyReport {
+                document_count,
+                vector_count,
+                configured_dimension: None,
+                vector_table_exists: table_exists,
+                is_consistent: false,
+                issue: Some(ConsistencyIssue::InvalidConfiguredDimension { raw }),
+            });
         }
     }
 
-    match (configured_dimension, table_exists) {
-        (None, false) => Err(HybridError::InconsistentState {
-            reason: "documents exist without a configured sqlite-vec table".to_string(),
-        }),
-        (Some(_), false) => Err(HybridError::InconsistentState {
-            reason: "vector dimension is configured but vec_documents is missing".to_string(),
-        }),
-        (None, true) => Err(HybridError::InconsistentState {
-            reason: "vec_documents exists without a configured vector dimension".to_string(),
-        }),
-        (Some(_), true) => {
-            let vector_count = row_count(conn, VECTOR_TABLE)?;
-            if vector_count != document_count {
-                return Err(HybridError::InconsistentState {
-                    reason: format!(
-                        "documents and vec_documents are out of sync: {document_count} documents vs {vector_count} vectors"
-                    ),
-                });
-            }
-            Ok(())
+    if document_count == 0 {
+        if configured_dimension.is_none() && !table_exists {
+            return Ok(ConsistencyReport {
+                document_count,
+                vector_count,
+                configured_dimension,
+                vector_table_exists: table_exists,
+                is_consistent: true,
+                issue: None,
+            });
         }
+        if configured_dimension.is_some() && table_exists && vector_count == 0 {
+            return Ok(ConsistencyReport {
+                document_count,
+                vector_count,
+                configured_dimension,
+                vector_table_exists: table_exists,
+                is_consistent: true,
+                issue: None,
+            });
+        }
+    }
+
+    let issue = match (configured_dimension, table_exists) {
+        (None, false) if document_count > 0 => Some(ConsistencyIssue::MissingVectorIndexState),
+        (Some(_), false) => Some(ConsistencyIssue::MissingVectorTable),
+        (None, true) => Some(ConsistencyIssue::MissingConfiguredDimension),
+        (Some(dimension), true) if document_count > 0 && vector_count == 0 => {
+            Some(ConsistencyIssue::UnexpectedEmptyVectorTable {
+                configured_dimension: dimension,
+            })
+        }
+        (Some(_), true) if vector_count != document_count => {
+            Some(ConsistencyIssue::DocumentVectorCountMismatch {
+                document_count,
+                vector_count,
+            })
+        }
+        _ => None,
+    };
+
+    Ok(ConsistencyReport {
+        document_count,
+        vector_count,
+        configured_dimension,
+        vector_table_exists: table_exists,
+        is_consistent: issue.is_none(),
+        issue,
+    })
+}
+
+pub(crate) fn validate_consistency(conn: &Connection) -> Result<()> {
+    let report = consistency_report(conn)?;
+    if let Some(issue) = report.issue {
+        Err(HybridError::InconsistentState { issue })
+    } else {
+        Ok(())
     }
 }
 
@@ -196,6 +245,16 @@ fn drop_vector_table(conn: &Connection) -> Result<()> {
 fn row_count(conn: &Connection, table: &str) -> Result<i64> {
     let query = format!("SELECT COUNT(*) FROM {table}");
     Ok(conn.query_row(&query, [], |row| row.get::<_, i64>(0))?)
+}
+
+fn raw_configured_dimension(conn: &Connection) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM engine_config WHERE key = ?1",
+        [VECTOR_DIMENSION_KEY],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 fn validate_embedding(dimension: usize, label: &str) -> Result<()> {

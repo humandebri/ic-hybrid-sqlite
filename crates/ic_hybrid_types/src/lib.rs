@@ -20,21 +20,39 @@ pub struct HybridQueryRequest {
     pub vector_candidate_limit: Option<u32>,
     pub keyword_weight: Option<f32>,
     pub vector_weight: Option<f32>,
+    pub scoring_policy: Option<ScoringPolicy>,
     pub filters: Option<HybridQueryFilters>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, CandidType, PartialEq)]
-pub struct HybridSearchResult {
+pub enum ScoringPolicy {
+    DefaultFusion,
+    RrfFusion,
+    WeightedSumFusion,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, CandidType, PartialEq)]
+pub struct SearchDocument {
     pub title: String,
     pub snippet: String,
     pub citation: String,
     pub version: Option<String>,
-    pub score: f32,
-    pub keyword_score: Option<f32>,
-    pub vector_score: Option<f32>,
     pub section: Option<String>,
-    pub tags: Option<Vec<String>>,
-    pub match_reasons: Option<Vec<String>>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, CandidType, PartialEq)]
+pub struct HybridScoreBreakdown {
+    pub keyword_score: f32,
+    pub vector_score: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, CandidType, PartialEq)]
+pub struct HybridSearchResult {
+    pub document: SearchDocument,
+    pub score: f32,
+    pub breakdown: HybridScoreBreakdown,
+    pub match_reasons: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, CandidType, PartialEq)]
@@ -51,11 +69,6 @@ pub struct IndexedDocument {
 
 #[derive(Clone, Debug, Serialize, Deserialize, CandidType, PartialEq)]
 pub struct VectorSearchResult {
+    pub document: SearchDocument,
     pub score: f32,
-    pub title: String,
-    pub snippet: String,
-    pub citation: String,
-    pub version: Option<String>,
-    pub section: Option<String>,
-    pub tags: Vec<String>,
 }

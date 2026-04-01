@@ -1,4 +1,4 @@
-//! SQLite hybrid retrieval engine used by the IC runtime layer.
+//! SQLite hybrid retrieval engine used by the IC runtime adapter.
 //!
 //! This crate contains the reusable engine logic for:
 //!
@@ -6,9 +6,12 @@
 //! - vector-only retrieval via [`HybridEngine::search`]
 //! - keyword + vector hybrid retrieval via [`HybridEngine::hybrid_query`]
 //! - destructive legacy schema replacement via [`HybridEngine::migrate`]
+//! - state validation via [`HybridEngine::validate_consistency`] and
+//!   [`HybridEngine::consistency_report`]
 //!
 //! It intentionally excludes IC canister lifecycle, Candid service plumbing,
-//! and runtime-specific database handling.
+//! request shaping, embedding generation, chunking, HTTP, queues, auth, and
+//! runtime-specific database handling.
 //!
 //! # Minimal Flow
 //!
@@ -38,10 +41,12 @@
 //!     vector_candidate_limit: None,
 //!     keyword_weight: None,
 //!     vector_weight: None,
+//!     scoring_policy: None,
 //!     filters: None,
 //! })?;
 //!
-//! assert_eq!(results[0].title, "middleware auth");
+//! assert_eq!(results[0].document.title, "middleware auth");
+//! assert!(engine.consistency_report()?.is_consistent);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -64,12 +69,13 @@ mod schema;
 mod sqlite_vec;
 mod tag_index;
 mod types;
-mod vector_search;
 mod vector_index;
+mod vector_search;
 
-pub use crate::types::{HybridError, Result};
+pub use crate::types::{ConsistencyIssue, ConsistencyReport, HybridError, Result};
 pub use ic_hybrid_types::{
-    HybridQueryFilters, HybridQueryRequest, HybridSearchResult, IndexedDocument, VectorSearchResult,
+    HybridQueryFilters, HybridQueryRequest, HybridScoreBreakdown, HybridSearchResult,
+    IndexedDocument, ScoringPolicy, SearchDocument, VectorSearchResult,
 };
 
 use std::path::Path;
@@ -99,6 +105,14 @@ impl HybridEngine {
 
     pub fn clear_documents(&self) -> Result<()> {
         schema::clear_documents(&self.conn)
+    }
+
+    pub fn validate_consistency(&self) -> Result<()> {
+        vector_index::validate_consistency(&self.conn)
+    }
+
+    pub fn consistency_report(&self) -> Result<ConsistencyReport> {
+        vector_index::consistency_report(&self.conn)
     }
 
     // Where: crates/ic_hybrid_engine/src/lib.rs

@@ -59,7 +59,7 @@ proptest! {
         let search_results = runtime.search(query_embedding.clone()).expect("search should succeed");
         for result in &search_results {
             prop_assert!(result.score.is_finite());
-            prop_assert!(!result.title.trim().is_empty());
+            prop_assert!(!result.document.title.trim().is_empty());
         }
 
         let hybrid_results = runtime.hybrid_query(HybridQueryRequest {
@@ -71,13 +71,14 @@ proptest! {
             vector_candidate_limit: Some(top_k.saturating_mul(2)),
             keyword_weight: None,
             vector_weight: None,
+            scoring_policy: None,
             filters: None,
         }).expect("hybrid query should succeed");
 
         prop_assert!(hybrid_results.len() <= top_k as usize);
         for result in hybrid_results {
             prop_assert!(result.score.is_finite());
-            prop_assert!(!result.title.trim().is_empty());
+            prop_assert!(!result.document.title.trim().is_empty());
         }
     }
 }

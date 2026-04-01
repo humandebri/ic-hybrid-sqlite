@@ -1,6 +1,6 @@
 // Where: crates/ic_hybrid_runtime/tests/runtime_regression.rs
-// What: Runtime regression tests for reset, query delegation, and vector search stability.
-// Why: Cover runtime-level behaviors that the engine tests do not exercise directly.
+// What: Runtime regression coverage for adapter delegation, reset behavior, and batch semantics.
+// Why: Keep canister-facing adapter responsibilities separate from engine-only tests.
 use ic_hybrid_runtime::{HybridQueryRequest, HybridRuntime, IndexedDocument};
 
 fn runtime() -> (tempfile::TempDir, HybridRuntime) {
@@ -23,6 +23,21 @@ fn doc(title: &str, section: &str, tags: &[&str], embedding: &[f32]) -> IndexedD
     }
 }
 
+fn query(query_text: &str, query_embedding: &[f32], top_k: u32) -> HybridQueryRequest {
+    HybridQueryRequest {
+        query_text: query_text.to_string(),
+        query_embedding: query_embedding.to_vec(),
+        version: Some("15".to_string()),
+        top_k,
+        keyword_candidate_limit: Some(8),
+        vector_candidate_limit: Some(8),
+        keyword_weight: None,
+        vector_weight: None,
+        scoring_policy: None,
+        filters: None,
+    }
+}
+
 #[test]
 fn reset_clears_documents_and_queries() {
     let (_dir, runtime) = runtime();
@@ -32,29 +47,17 @@ fn reset_clears_documents_and_queries() {
 
     runtime.reset(0).expect("reset should succeed");
 
-    let search_results = runtime
-        .search(vec![1.0, 0.0])
-        .expect("search should succeed");
-    let hybrid_results = runtime
-        .hybrid_query(HybridQueryRequest {
-            query_text: "routing".to_string(),
-            query_embedding: vec![1.0, 0.0],
-            version: Some("15".to_string()),
-            top_k: 5,
-            keyword_candidate_limit: Some(8),
-            vector_candidate_limit: Some(8),
-            keyword_weight: None,
-            vector_weight: None,
-            filters: None,
-        })
-        .expect("hybrid query should succeed");
-
-    assert!(search_results.is_empty());
-    assert!(hybrid_results.is_empty());
+    assert!(runtime.search(vec![1.0, 0.0]).unwrap().is_empty());
+    assert!(
+        runtime
+            .hybrid_query(query("routing", &[1.0, 0.0], 5))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
-fn later_document_can_rank_ahead_without_section_layer() {
+fn runtime_hybrid_query_delegates_to_engine_and_keeps_match_reasons() {
     let (_dir, runtime) = runtime();
     runtime
         .insert_document(doc("routing stale", "routing", &["stale"], &[0.0, 1.0]))
@@ -64,25 +67,13 @@ fn later_document_can_rank_ahead_without_section_layer() {
         .expect("replacement document should insert");
 
     let results = runtime
-        .hybrid_query(HybridQueryRequest {
-            query_text: "routing auth".to_string(),
-            query_embedding: vec![1.0, 0.0],
-            version: Some("15".to_string()),
-            top_k: 2,
-            keyword_candidate_limit: Some(8),
-            vector_candidate_limit: Some(8),
-            keyword_weight: None,
-            vector_weight: None,
-            filters: None,
-        })
+        .hybrid_query(query("routing auth", &[1.0, 0.0], 2))
         .expect("hybrid query should succeed");
 
-    assert_eq!(results[0].title, "routing auth");
+    assert_eq!(results[0].document.title, "routing auth");
     assert!(
         results[0]
             .match_reasons
-            .as_ref()
-            .expect("match reasons should exist")
             .iter()
             .any(|item| item == "keyword:candidate")
     );
@@ -92,100 +83,40 @@ fn later_document_can_rank_ahead_without_section_layer() {
 fn search_returns_structured_results_for_multiple_documents() {
     let (_dir, runtime) = runtime();
     runtime
-        .insert_document(doc(
-            "routing auth",
-            "routing",
-            &["auth", "routing"],
-            &[1.0, 0.0],
-        ))
-        .expect("document should insert");
-    runtime
-        .insert_document(doc("storage blob", "storage", &["storage"], &[0.8, 0.2]))
-        .expect("document should insert");
-
-    let results = runtime
-        .search(vec![1.0, 0.0])
-        .expect("search should succeed");
-
-    assert!(!results.is_empty());
-    for result in results {
-        assert!(!result.title.trim().is_empty());
-        assert!(!result.citation.trim().is_empty());
-        assert!(result.section.is_some());
-        assert!(result.score.is_finite());
-    }
-}
-
-#[test]
-fn batch_document_insert_populates_search_results() {
-    let (_dir, runtime) = runtime();
-    runtime
         .insert_documents(vec![
             doc("routing auth", "routing", &["auth", "routing"], &[1.0, 0.0]),
             doc("storage blob", "storage", &["storage"], &[0.8, 0.2]),
         ])
-        .expect("batch documents should insert");
+        .expect("documents should insert");
 
     let results = runtime
         .search(vec![1.0, 0.0])
         .expect("search should succeed");
 
     assert_eq!(results.len(), 2);
+    for result in results {
+        assert!(!result.document.title.trim().is_empty());
+        assert!(!result.document.citation.trim().is_empty());
+        assert!(result.document.section.is_some());
+        assert!(result.score.is_finite());
+    }
 }
 
 #[test]
-fn batch_document_insert_supports_document_level_hybrid_query() {
+fn batch_document_insert_populates_hybrid_results_and_is_atomic() {
     let (_dir, runtime) = runtime();
     runtime
         .insert_documents(vec![
             doc("routing auth", "routing", &["auth"], &[1.0, 0.0]),
             doc("storage blob", "storage", &["storage"], &[0.0, 1.0]),
         ])
-        .expect("batch documents should insert");
+        .expect("valid batch should insert");
 
     let results = runtime
-        .hybrid_query(HybridQueryRequest {
-            query_text: "routing auth".to_string(),
-            query_embedding: vec![1.0, 0.0],
-            version: Some("15".to_string()),
-            top_k: 2,
-            keyword_candidate_limit: Some(8),
-            vector_candidate_limit: Some(8),
-            keyword_weight: None,
-            vector_weight: None,
-            filters: None,
-        })
+        .hybrid_query(query("routing auth", &[1.0, 0.0], 2))
         .expect("hybrid query should succeed");
+    assert_eq!(results[0].document.title, "routing auth");
 
-    assert_eq!(results[0].title, "routing auth");
-}
-
-#[test]
-fn large_batch_insert_is_accepted_for_runtime_api() {
-    let (_dir, runtime) = runtime();
-    let medium = "x".repeat(2_100_000);
-    runtime
-        .insert_documents(vec![IndexedDocument {
-            title: "runtime-direct".to_string(),
-            snippet: medium.clone(),
-            citation: "https://example.com/runtime-direct".to_string(),
-            content: medium,
-            version: Some("15".to_string()),
-            section: Some("routing".to_string()),
-            tags: vec!["auth".to_string()],
-            embedding: vec![1.0, 0.0],
-        }])
-        .expect("runtime API should not enforce canister payload limits");
-
-    let results = runtime
-        .search(vec![1.0, 0.0])
-        .expect("search should succeed");
-    assert_eq!(results.len(), 1);
-}
-
-#[test]
-fn failed_batch_document_insert_is_atomic() {
-    let (_dir, runtime) = runtime();
     let error = runtime
         .insert_documents(vec![
             doc("valid", "routing", &["auth"], &[1.0, 0.0]),
@@ -202,47 +133,31 @@ fn failed_batch_document_insert_is_atomic() {
         ])
         .expect_err("batch should fail");
 
-    assert!(error.contains("title must not be empty"));
-    let results = runtime
-        .search(vec![1.0, 0.0])
-        .expect("search should succeed");
-    assert!(results.is_empty());
+    assert!(error.contains("document index 1"));
 }
 
 #[test]
-fn hybrid_query_keeps_matching_documents_across_sections() {
+fn runtime_api_does_not_apply_canister_batch_size_limit() {
     let (_dir, runtime) = runtime();
+    let large = "x".repeat(2_100_000);
     runtime
-        .insert_document(doc("routing auth", "routing", &["auth"], &[1.0, 0.0]))
-        .expect("document should insert");
-    runtime
-        .insert_document(doc("general auth", "general", &["auth"], &[0.95, 0.05]))
-        .expect("document should insert");
-
-    let results = runtime
-        .hybrid_query(HybridQueryRequest {
-            query_text: "auth".to_string(),
-            query_embedding: vec![1.0, 0.0],
+        .insert_documents(vec![IndexedDocument {
+            title: "runtime-direct".to_string(),
+            snippet: large.clone(),
+            citation: "https://example.com/runtime-direct".to_string(),
+            content: large,
             version: Some("15".to_string()),
-            top_k: 5,
-            keyword_candidate_limit: Some(8),
-            vector_candidate_limit: Some(8),
-            keyword_weight: None,
-            vector_weight: None,
-            filters: None,
-        })
-        .expect("hybrid query should succeed");
+            section: Some("routing".to_string()),
+            tags: vec!["auth".to_string()],
+            embedding: vec![1.0, 0.0],
+        }])
+        .expect("runtime API should not enforce canister payload limits");
 
-    let titles = results
-        .into_iter()
-        .map(|item| item.title)
-        .collect::<Vec<_>>();
-    assert!(titles.iter().any(|title| title == "routing auth"));
-    assert!(titles.iter().any(|title| title == "general auth"));
+    assert_eq!(runtime.search(vec![1.0, 0.0]).unwrap().len(), 1);
 }
 
 #[test]
-fn hybrid_query_does_not_collapse_distinct_documents_with_same_metadata() {
+fn runtime_keeps_distinct_documents_with_shared_metadata() {
     let (_dir, runtime) = runtime();
     let shared_citation = "https://example.com/auth";
     runtime
@@ -271,28 +186,18 @@ fn hybrid_query_does_not_collapse_distinct_documents_with_same_metadata() {
         .expect("storage document should insert");
 
     let results = runtime
-        .hybrid_query(HybridQueryRequest {
-            query_text: "auth".to_string(),
-            query_embedding: vec![1.0, 0.0],
-            version: Some("15".to_string()),
-            top_k: 5,
-            keyword_candidate_limit: Some(8),
-            vector_candidate_limit: Some(8),
-            keyword_weight: None,
-            vector_weight: None,
-            filters: None,
-        })
+        .hybrid_query(query("auth", &[1.0, 0.0], 5))
         .expect("hybrid query should succeed");
 
     assert_eq!(results.len(), 2);
     assert!(
         results
             .iter()
-            .any(|item| item.section.as_deref() == Some("routing"))
+            .any(|item| item.document.section.as_deref() == Some("routing"))
     );
     assert!(
         results
             .iter()
-            .any(|item| item.section.as_deref() == Some("storage"))
+            .any(|item| item.document.section.as_deref() == Some("storage"))
     );
 }

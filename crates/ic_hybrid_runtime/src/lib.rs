@@ -7,8 +7,9 @@
 //! - runtime-specific SQLite handling for host tests and wasm canisters
 //! - canister-specific payload shaping for vector search
 //!
-//! For direct engine access outside the canister runtime, depend on
-//! `ic_hybrid_engine` instead.
+//! It does not define ranking, storage, embedding generation, chunking, or
+//! network APIs. For direct host-side search, depend on `ic_hybrid_engine`
+//! instead.
 // Where: crates/ic_hybrid_runtime/src/lib.rs
 // What: Module wiring and public exports for the IC runtime crate.
 // Why: Keep canister entrypoints isolated from the reusable runtime service implementation.
