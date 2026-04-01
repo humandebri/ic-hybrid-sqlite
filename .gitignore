@@ -1,5 +1,6 @@
 target/
 **/target/
+.idea/
 .icp/cache/
 .icp/data/
 .icp/network/
